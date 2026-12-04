@@ -113,13 +113,13 @@ function fmtDelta(v, suffix = '%') {
   return `${sign}${n.toFixed(1)}${suffix}`;
 }
 
-function fmtTime(iso, withDate = false) {
+function fmtTime(iso, withDate = false, withSec = false) {
   if (!iso) return '--:--';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso).slice(11, 16);
   const opts = withDate
-    ? { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
-    : { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false };
+    ? { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', ...(withSec ? { second: '2-digit' } : {}), hour12: false }
+    : { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', ...(withSec ? { second: '2-digit' } : {}), hour12: false };
   return d.toLocaleString('zh-CN', opts);
 }
 
@@ -305,7 +305,7 @@ function renderTopbarHtml() {
   const d = state.data;
   const okSources = (d?.sourceStatus || []).filter(s => s.status === 'ok').length;
   const bkCount = (d?.bookmarks || []).length;
-  const fetchedStr = d?.fetchedAt ? fmtTime(d.fetchedAt, true) : '加载中...';
+  const fetchedStr = d?.fetchedAt ? fmtTime(d.fetchedAt, true, true) : '加载中...';
 
   return `
     <div class="xp-brand-row">
@@ -331,7 +331,7 @@ function renderTopbarHtml() {
         <option value="120" ${state.pollSec === 120 ? 'selected' : ''}>每 2 分钟</option>
         <option value="300" ${state.pollSec === 300 ? 'selected' : ''}>每 5 分钟</option>
       </select>
-      <button id="xp-refresh-btn" class="xp-btn primary" ${state.busy ? 'disabled' : ''}>⟳ ${IS_PUBLIC_WEB ? '同步最新' : '立即刷新'}</button>
+      <button id="xp-refresh-btn" class="xp-btn primary" ${state.busy ? 'disabled' : ''}><span class="${state.busy ? 'xp-spin' : ''}">⟳</span> ${state.busy ? '同步中...' : (IS_PUBLIC_WEB ? '同步最新' : '立即刷新')}</button>
       ${state.canMessageHost ? `<button id="xp-ask-ai-btn" class="xp-btn">🤖 AI 深度解读</button>` : ''}
       ${IS_PUBLIC_WEB
         ? `<button id="xp-share-btn" class="xp-btn">📤 分享链接</button>`

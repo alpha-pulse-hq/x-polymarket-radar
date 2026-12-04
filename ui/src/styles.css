@@ -638,7 +638,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 }
 .xp-toast {
   position: fixed;
-  bottom: 16px;
+  top: 62px;
   right: 16px;
   background: var(--accent);
   color: var(--accent-fg);
@@ -646,8 +646,19 @@ button, select, input, textarea { font: inherit; color: inherit; }
   border-radius: 8px;
   font-size: 12.5px;
   font-weight: 600;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.35);
   z-index: 1200;
+}
+.xp-btn:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+@keyframes xp-spin {
+  to { transform: rotate(360deg); }
+}
+.xp-spin {
+  display: inline-block;
+  animation: xp-spin 0.8s linear infinite;
 }
 
 /* Mobile & WeChat In-App Browser Optimizations */

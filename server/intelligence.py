@@ -105,21 +105,50 @@ STOPWORDS = {
     "into", "over", "after", "before", "about", "amid", "says", "said", "new", "more", "than", "its",
     "his", "her", "their", "they", "you", "who", "what", "when", "where", "why", "how", "can", "may",
     "could", "would", "should", "just", "breaking", "update", "live", "news", "report", "reports",
-    "year", "years", "today", "week", "month", "december", "january", "2026", "2027", "end", "out",
-    "hit", "set", "sets", "first", "next", "now", "via", "per", "also", "not", "but", "all", "any",
-    "one", "two", "top", "high", "low", "market", "markets", "company", "united", "states",
+    "year", "years", "today", "week", "month", "december", "january", "february", "march", "april",
+    "june", "july", "august", "september", "october", "november", "2025", "2026", "2027", "2028",
+    "end", "out", "hit", "hits", "reach", "reaches", "set", "sets", "first", "next", "last", "now",
+    "via", "per", "also", "not", "but", "all", "any", "one", "two", "top", "high", "low", "above",
+    "below", "under", "between", "through", "again", "market", "markets", "company", "companies",
+    "inc", "corp", "ltd", "llc", "plc", "group", "holdings", "platforms", "shares", "stock", "stocks",
+    "price", "prices", "average", "rental", "moving", "day", "days", "rate", "rates", "level", "levels",
+    "million", "billion", "trillion", "usd", "dollar", "dollars", "percent", "quarter", "annual",
+    "ceo", "chief", "executive", "president", "minister", "prime", "leader", "government", "country",
+    "united", "states", "official", "officially", "announce", "announces", "announced", "plan", "plans",
+    "deal", "support", "backed", "warn", "warns", "target", "targets", "record", "military", "action",
 }
 
 SYNONYM_CANON = {
-    "nvda": "nvidia", "huang": "nvidia", "jensen": "nvidia", "h100": "nvidia", "b200": "nvidia",
-    "fomc": "fed", "powell": "fed", "miran": "fed", "interest": "rates", "bps": "rates", "cut": "rates", "cuts": "rates",
+    "nvda": "nvidia", "huang": "nvidia", "jensen": "nvidia",
+    "h100": "gpu_cluster", "h200": "gpu_cluster", "b200": "gpu_cluster", "b300": "gpu_cluster", "blackwell": "gpu_cluster",
+    "fomc": "fed", "powell": "fed", "miran": "fed", "waller": "fed", "bowman": "fed", "goolsbee": "fed",
     "gpt": "openai", "chatgpt": "openai", "altman": "openai",
-    "claude": "anthropic",
-    "musk": "elon", "starship": "spacex",
-    "tehran": "iran", "idf": "israel", "netanyahu": "israel",
-    "kremlin": "russia", "kyiv": "ukraine",
+    "claude": "anthropic", "amodei": "anthropic",
+    "musk": "elon", "elonmusk": "elon",
+    "tsla": "tesla", "cybercab": "tesla", "robotaxi": "tesla",
+    "zuckerberg": "meta", "facebook": "meta", "instagram": "meta",
+    "googl": "google", "alphabet": "google", "gemini": "google", "deepmind": "google", "pichai": "google",
+    "aapl": "apple", "msft": "microsoft", "nadella": "microsoft", "amzn": "amazon",
+    "nflx": "netflix",
+    "tehran": "iran", "irgc": "iran", "khamenei": "iran",
+    "idf": "israel", "israeli": "israel",
+    "kremlin": "russia", "russian": "russia", "putin": "russia",
+    "kyiv": "ukraine", "ukrainian": "ukraine", "zelensky": "ukraine", "zelenskyy": "ukraine",
+    "chinese": "china", "beijing": "china",
+    "canadian": "canada", "carney": "canada",
     "btc": "bitcoin", "saylor": "bitcoin",
-    "tariffs": "tariff", "senators": "senate", "testifies": "hearing", "testify": "hearing",
+    "tariffs": "tariff", "senators": "senate", "testifies": "hearing", "testify": "hearing", "testimony": "hearing",
+}
+
+# Core Subject Entities: if a Polymarket contract mentions ANY of these specific subjects,
+# a candidate news post MUST share at least one of the contract's subject entities to be linked!
+SUBJECT_ENTITIES = {
+    "openai", "anthropic", "nvidia", "gpu_cluster", "meta", "tesla", "spacex", "elon", "apple",
+    "microsoft", "google", "amazon", "netflix", "asml", "tsmc", "amd", "intel", "palantir",
+    "cloudflare", "coinbase", "bitcoin", "ethereum", "gold", "wti", "brent", "opec",
+    "fed", "ecb", "boj", "iran", "israel", "netanyahu", "russia", "ukraine", "china", "taiwan",
+    "canada", "mexico", "venezuela", "serbia", "france", "germany", "japan", "india", "korea",
+    "hegseth", "bessent", "lutnick", "vance", "rubio",
 }
 
 WORD_RE = re.compile(r"[a-zA-Z0-9]{3,}")
@@ -130,8 +159,47 @@ def tokenize(text: str) -> set[str]:
     for w in WORD_RE.findall((text or "").lower()):
         if w in STOPWORDS or w.isdigit():
             continue
-        words.add(SYNONYM_CANON.get(w, w))
+        canon = SYNONYM_CANON.get(w, w)
+        if canon not in STOPWORDS:
+            words.add(canon)
     return words
+
+
+def subject_relevance_score(mkt_tokens: set[str], post_tokens: set[str], same_cat: bool = False) -> float:
+    """Strict entity-grounded relevance score. Returns 0.0 if mandatory subject entity is missing."""
+    if not mkt_tokens or not post_tokens:
+        return 0.0
+
+    mkt_subjects = mkt_tokens & SUBJECT_ENTITIES
+    # Special rule for GPU rental markets (B200/H200/H100): must actually mention GPU/chip/datacenter/compute/B200/H100, not unrelated personal gossip or other stocks
+    if "gpu_cluster" in mkt_subjects:
+        gpu_context = {"gpu_cluster", "gpu", "gpus", "chip", "chips", "semiconductor", "datacenter", "compute", "cloud", "server", "servers", "export", "smuggled"}
+        if not (post_tokens & gpu_context):
+            return 0.0
+    elif mkt_subjects:
+        # Must share at least one core subject entity of the market!
+        if not (mkt_subjects & post_tokens):
+            return 0.0
+
+    inter = mkt_tokens & post_tokens
+    if not inter:
+        return 0.0
+
+    # Require >= 2 meaningful token hits, OR (1 specific subject hit + high Jaccard)
+    subj_hits = len(mkt_subjects & post_tokens)
+    other_hits = len(inter) - subj_hits
+    if subj_hits == 0 and len(inter) < 2:
+        return 0.0
+    if subj_hits >= 1 and other_hits == 0 and len(mkt_tokens) >= 4:
+        # Only 1 subject word shared (e.g. "russia" or "trump" alone on a specific sub-topic) -> require tighter topic overlap unless contract is purely 2-3 tokens
+        generic_broad_subjects = {"trump", "china", "russia", "israel", "iran", "fed"}
+        if (mkt_subjects & post_tokens) <= generic_broad_subjects:
+            return 0.0
+
+    score = subj_hits * 2.4 + other_hits * 1.3 + similarity(mkt_tokens, post_tokens) * 4.0
+    if same_cat:
+        score += 0.3
+    return score
 
 
 def similarity(a: set[str], b: set[str]) -> float:
@@ -149,17 +217,11 @@ def match_market_for_tokens(tokens: set[str], cat: str, markets: list[dict[str, 
     best_m = None
     for m in markets:
         mt = mkt_tokens.get(m["id"], set())
-        inter = tokens & mt
-        if not inter:
-            continue
-        # Boost specific shared tokens and matching category
-        score = len(inter) * 1.3 + similarity(tokens, mt) * 4.0
-        if m.get("category") == cat:
-            score += 0.6
+        score = subject_relevance_score(mt, tokens, same_cat=(m.get("category") == cat))
         if score > best_score:
             best_score = score
             best_m = m
-    if best_score >= 2.2 and best_m is not None:
+    if best_score >= 3.2 and best_m is not None:
         return {
             "id": best_m["id"],
             "question": best_m["question"],
@@ -483,12 +545,11 @@ def build_review_digest(
         best_c = None
         best_s = 0.0
         for c in recent_clusters:
-            inter = mt & c["_tokens"]
-            s = len(inter) * 1.4 + similarity(mt, c["_tokens"]) * 3.0 + (0.5 if c["category"] == m["category"] else 0.0)
+            s = subject_relevance_score(mt, c["_tokens"], same_cat=(c["category"] == m["category"]))
             if s > best_s:
                 best_s = s
                 best_c = c
-        if best_c and best_s >= 1.8:
+        if best_c and best_s >= 3.0:
             return f"{zh_src(best_c['handle'])}：{best_c['text'][:95]}", best_c.get("url", "")
         return f"盘口资金驱动 · 24h成交 ${m['vol24h']:,.0f}", ""
 
@@ -522,48 +583,54 @@ def build_review_digest(
         "whipsaws": [pack_mover(m) for m in sorted_whip],
     }
 
-    # 3. Event Storylines (Causal Timeline + Annotated Polymarket Curve)
-    # Seed storylines from top Polymarket events across all 5 categories + unlinked major X clusters
+    # 3. Event Storylines (Strict Entity-Grounded Causal Timeline + Annotated Polymarket Curve)
     storylines: list[dict[str, Any]] = []
     used_post_ids: set[str] = set()
     used_event_ids: set[str] = set()
 
-    # Ensure balanced coverage across categories first, then highest anomaly
+    # Pre-match genuine related posts for all liquid markets with CLOB curves (strictly NO category padding!)
+    mkt_matches: dict[str, list[tuple[float, dict[str, Any]]]] = {}
+    liquid_curve_mkts = [m for m in markets if m.get("history") and float(m.get("vol24h") or 0) >= 5000]
+    for m in liquid_curve_mkts:
+        mt = tokenize(_mkt_raw_text(m))
+        hits: list[tuple[float, dict[str, Any]]] = []
+        for c in recent_clusters:
+            sc = subject_relevance_score(mt, c["_tokens"], same_cat=(c["category"] == m["category"]))
+            if sc >= 3.0:
+                hits.append((sc, c))
+        hits.sort(key=lambda x: (x[0], x[1]["resonanceCount"]), reverse=True)
+        mkt_matches[m["id"]] = hits
+
+    # Prefer markets that genuinely have entity-matched news across all 5 categories first
     seed_markets: list[dict[str, Any]] = []
     for cat_key in ("tech_ai", "us_stocks", "fed_macro", "geopolitics", "us_policy"):
-        for m in markets:
-            if m["category"] == cat_key and m["eventId"] not in used_event_ids and m.get("history"):
-                seed_markets.append(m)
-                used_event_ids.add(m["eventId"])
-                break
-    for m in markets:
-        if len(seed_markets) >= 8:
+        for m in liquid_curve_mkts:
+            if (m["category"] == cat_key or (cat_key == "us_stocks" and "us_stocks" in (m.get("categories") or []))) and m["eventId"] not in used_event_ids:
+                if len(mkt_matches.get(m["id"], [])) >= 1:
+                    seed_markets.append(m)
+                    used_event_ids.add(m["eventId"])
+                    break
+    # Fill remaining storyline slots with strongest news-backed anomalies, then high-volume movers
+    for m in sorted(liquid_curve_mkts, key=lambda x: (1 if mkt_matches.get(x["id"]) else 0, x["anomalyScore"], x["vol24h"]), reverse=True):
+        if len(seed_markets) >= 7:
             break
-        if m["eventId"] not in used_event_ids and m.get("history"):
+        if m["eventId"] not in used_event_ids:
             seed_markets.append(m)
             used_event_ids.add(m["eventId"])
 
     for idx, pm in enumerate(seed_markets[:7]):
         pm_tokens = tokenize(_mkt_raw_text(pm))
-        matched_posts: list[tuple[float, dict[str, Any]]] = []
-        for c in recent_clusters:
-            inter = pm_tokens & c["_tokens"]
-            score = len(inter) * 1.5 + similarity(pm_tokens, c["_tokens"]) * 4.0
-            if c["category"] == pm["category"] and len(inter) >= 1:
-                score += 1.0
-            if score >= 2.0:
-                matched_posts.append((score, c))
-
-        # Fallback: if a major Polymarket event has few direct lexical matches, attach top breaking posts in same category
-        if len(matched_posts) < 2:
-            for c in recent_clusters:
-                if c["category"] == pm["category"] and c["id"] not in {x[1]["id"] for x in matched_posts}:
-                    matched_posts.append((1.0, c))
-                    if len(matched_posts) >= 4:
-                        break
-
-        matched_posts.sort(key=lambda x: (x[0], x[1]["resonanceCount"]), reverse=True)
-        chosen_posts = [x[1] for x in matched_posts[:6]]
+        matched_posts = mkt_matches.get(pm["id"], [])
+        # Prefer posts not already shown in an earlier storyline card so cards stay diverse
+        ranked_for_card = sorted(
+            matched_posts,
+            key=lambda x: (0 if x[1]["id"] in used_post_ids else 1, x[0], x[1]["resonanceCount"]),
+            reverse=True,
+        )
+        chosen_posts = [x[1] for x in ranked_for_card[:6]]
+        # If all matched posts were already shown on a higher-ranked sibling storyline, keep only top 2 so we don't duplicate a 6-item wall
+        if chosen_posts and all(cp["id"] in used_post_ids for cp in chosen_posts):
+            chosen_posts = chosen_posts[:2]
         # Sort chronologically (oldest -> newest) for causal reading!
         chosen_posts.sort(key=lambda x: x["firstTs"])
         for cp in chosen_posts:

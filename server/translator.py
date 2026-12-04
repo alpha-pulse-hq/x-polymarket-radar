@@ -42,6 +42,7 @@ PRE_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bbegins by\s*\(([^)]+)\)\?", re.I), r"会在 \1 前开始吗？"),
     (re.compile(r"\bcontinues through\s*\(([^)]+)\)\?", re.I), r"会持续至 \1 吗？"),
     (re.compile(r"\bApplied Digital\b", re.I), "Applied Digital(算力商)"),
+    (re.compile(r"\bAnthropic,?\s+PBC\b", re.I), "Anthropic"),
 ]
 
 POST_RULES: list[tuple[re.Pattern[str], str]] = [

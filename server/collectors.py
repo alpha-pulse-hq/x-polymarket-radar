@@ -301,10 +301,11 @@ def fetch_polymarket(min_liquidity: float = 25000, min_vol24h: float = 10000) ->
 
             m_liq = safe_float(m.get("liquidityNum") or m.get("liquidity"), ev_liq) or 0.0
             m_vol24 = safe_float(m.get("volume24hr"), 0.0) or 0.0
-            eff_liq = max(m_liq, ev_liq * 0.25)
-            eff_vol24 = m_vol24 if m_vol24 > 0 else (ev_vol24 / max(1, len(sub_markets)))
+            eff_liq = m_liq if m_liq > 0 else (ev_liq * 0.25)
+            eff_vol24 = m_vol24 if m_vol24 > 0 else 0.0
 
-            if eff_liq < min_liquidity and eff_vol24 < min_vol24h:
+            # Require real 24h trading volume (>= $2,500) on the sub-market itself so $77 ghost-volume contracts never pollute rankings
+            if eff_vol24 < max(2500.0, min_vol24h * 0.25) or (eff_liq < min_liquidity and eff_vol24 < min_vol24h):
                 continue
 
             c1h_raw = safe_float(m.get("oneHourPriceChange"), None)

@@ -467,6 +467,82 @@ def _fetch_bsky_source(src: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _fetch_trump_truth_rss(src: dict[str, Any]) -> list[dict[str, Any]]:
+    xml_text = http_get(src["target"], timeout=10.0)
+    root = ET.fromstring(xml_text)
+    out: list[dict[str, Any]] = []
+    for item in root.findall(".//item")[:25]:
+        title = clean_html_text(item.findtext("title") or "")
+        if re.match(r"^(Video|Image|Quote)\s+post\s+from\b", title, re.I):
+            continue
+        desc = clean_html_text(item.findtext("description") or "")
+        txt = desc if len(desc) >= len(title) else title
+        txt = re.sub(r"^RT:\s*https?://\S+\s*", "", txt).strip()
+        if not txt or len(txt) < 18 or txt.lower() in ("view video", "view image"):
+            continue
+        link = (item.findtext("link") or src["target"]).strip()
+        pub = item.findtext("pubDate") or ""
+        ts = parse_any_timestamp(pub)
+        uid = hashlib.md5((link or txt).encode("utf-8")).hexdigest()[:14]
+        cat, _ = classify_text(txt, fallback="us_policy")
+        out.append({
+            "id": f"trump_{uid}",
+            "sourceId": src["id"],
+            "handle": "@realDonaldTrump",
+            "authorName": src["name"],
+            "tier": "T0",
+            "channel": "Truth Social",
+            "createdTs": ts,
+            "createdIso": ts_to_cn_iso(ts),
+            "text": f"Donald Trump: {txt[:490]}",
+            "url": link,
+            "category": cat,
+            "isBreaking": True,
+            "tickers": extract_tickers(txt),
+        })
+    return out
+
+
+def _fetch_gnews_vip_rss(src: dict[str, Any]) -> list[dict[str, Any]]:
+    xml_text = http_get(src["target"], timeout=10.0)
+    root = ET.fromstring(xml_text)
+    out: list[dict[str, Any]] = []
+    for item in root.findall(".//item")[:20]:
+        raw_title = clean_html_text(item.findtext("title") or "")
+        if not raw_title or NOISE_TITLE_PATTERNS.search(raw_title):
+            continue
+        # Google News titles end with " - Outlet Name"
+        outlet = ""
+        title = raw_title
+        if " - " in raw_title:
+            main_part, tail = raw_title.rsplit(" - ", 1)
+            if 2 <= len(tail) <= 36:
+                title = main_part.strip()
+                outlet = tail.strip()
+        link = (item.findtext("link") or src["target"]).strip()
+        pub = item.findtext("pubDate") or ""
+        ts = parse_any_timestamp(pub)
+        uid = hashlib.md5(title.encode("utf-8")).hexdigest()[:14]
+        cat, _ = classify_text(title, fallback=src.get("category", "all"))
+        full_txt = f"{title} ({outlet})" if outlet else title
+        out.append({
+            "id": f"vip_{src['id']}_{uid}",
+            "sourceId": src["id"],
+            "handle": src["handle"],
+            "authorName": src["name"],
+            "tier": src.get("tier", "T0"),
+            "channel": "VIP Wire",
+            "createdTs": ts,
+            "createdIso": ts_to_cn_iso(ts),
+            "text": full_txt[:520],
+            "url": link,
+            "category": cat,
+            "isBreaking": True,
+            "tickers": extract_tickers(title),
+        })
+    return out
+
+
 def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
     xml_text = http_get(src["target"], timeout=10.0)
     root = ET.fromstring(xml_text)
@@ -612,6 +688,10 @@ def fetch_x_and_wires(config: dict[str, Any]) -> dict[str, Any]:
         try:
             if kind == "bsky":
                 res = _fetch_bsky_source(src)
+            elif kind == "trump_rss":
+                res = _fetch_trump_truth_rss(src)
+            elif kind == "gnews_rss":
+                res = _fetch_gnews_vip_rss(src)
             elif kind == "rss":
                 res = _fetch_rss_source(src)
             elif kind == "x_direct":

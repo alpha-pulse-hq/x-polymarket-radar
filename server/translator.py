@@ -1,4 +1,4 @@
-"""Fast batch English-to-Chinese translator with financial/tech glossary calibration & SQLite caching."""
+"""Zero-leak English-to-Chinese translator using multi-q JSON array endpoint + retry + strict CJK cache validation."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -32,6 +32,7 @@ PRE_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bLargest Company\b", re.I), "全球市值第一公司"),
     (re.compile(r"\baverage rental price\b", re.I), "平均租赁价格"),
     (re.compile(r"\bEffective Ceasefire\b", re.I), "实质停火"),
+    (re.compile(r"\bout as ([A-Za-z0-9\s]+?) CEO(?: again)? by\s*\.\.\.\?", re.I), r"卸任 \1 CEO 截止于"),
     (re.compile(r"\bout as ([A-Za-z0-9\s]+?) CEO(?: again)? by\b", re.I), r"卸任 \1 CEO 截止于"),
     (re.compile(r"\bout by\s*\.\.\.\?", re.I), "会在截止日前下台/离任吗？"),
     (re.compile(r"\bout by\s*\(([^)]+)\)\?", re.I), r"会在 \1 前下台/离任吗？"),
@@ -45,7 +46,7 @@ PRE_RULES: list[tuple[re.Pattern[str], str]] = [
 
 POST_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^上一篇\s*[:：]\s*"), "【最新】"),
-    (re.compile(r"\s*\([A-Za-z\s\.\-']{3,28}\)"), ""),  # Strip noisy MT "(Elon Musk)" parentheticals
+    (re.compile(r"\s*\([A-Za-z\s\.\-']{3,28}\)"), ""),
     (re.compile(r"美联储\s*(\d+)\s*月决定"), r"美联储\1月利率决议"),
     (re.compile(r"盲视植入物"), "「盲视」(Blindsight) 视觉芯片植入物"),
     (re.compile(r"\[\s*突发\s*\]"), "【突发】"),
@@ -57,6 +58,10 @@ POST_RULES: list[tuple[re.Pattern[str], str]] = [
 
 def text_hash(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8")).hexdigest()
+
+
+def has_chinese(s: str) -> bool:
+    return len(CJK_RE.findall(s or "")) >= 2
 
 
 def is_mostly_chinese(s: str) -> bool:
@@ -82,54 +87,63 @@ def postprocess_zh(text: str) -> str:
     return t.strip()
 
 
-def _google_translate_single(text: str) -> str:
-    q = urllib.parse.quote(text)
-    url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q={q}"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=8.0) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    segs = data[0] if isinstance(data, list) and data else []
-    out = "".join(seg[0] for seg in segs if isinstance(seg, list) and seg and seg[0])
-    return postprocess_zh(out) if out else text
+def _translate_single_gtx(text: str) -> str:
+    for attempt in range(2):
+        try:
+            q = urllib.parse.quote(text)
+            url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q={q}"
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=8.5) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            segs = data[0] if isinstance(data, list) and data else []
+            out = "".join(seg[0] for seg in segs if isinstance(seg, list) and seg and seg[0])
+            if out:
+                return postprocess_zh(out)
+        except Exception:
+            time.sleep(0.35 * (attempt + 1))
+    return ""
 
 
-def _google_translate_batch(items: list[str]) -> list[str]:
-    """Translate up to ~20 single-line strings in one HTTP call using newline separation."""
+def _translate_multi_q_json(items: list[str]) -> list[str]:
+    """Use Google clients5 multi-q JSON array endpoint: zero newline splitting bugs."""
     if not items:
         return []
     cleaned = [re.sub(r"[\r\n]+", " ", preprocess_en(x)) for x in items]
-    joined = "\n".join(cleaned)
-    # Keep URL safely under ~4500 chars
-    if len(joined) > 1600 and len(items) > 1:
+    qs = "&".join("q=" + urllib.parse.quote(c) for c in cleaned)
+    if len(qs) > 3200 and len(items) > 1:
         mid = len(items) // 2
-        return _google_translate_batch(items[:mid]) + _google_translate_batch(items[mid:])
+        return _translate_multi_q_json(items[:mid]) + _translate_multi_q_json(items[mid:])
 
-    try:
-        q = urllib.parse.quote(joined)
-        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q={q}"
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=9.5) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        segs = data[0] if isinstance(data, list) and data else []
-        merged = "".join(seg[0] for seg in segs if isinstance(seg, list) and seg and seg[0])
-        lines = [postprocess_zh(ln) for ln in merged.split("\n")]
-        if len(lines) == len(items) and all(lines):
-            return lines
-    except Exception:
-        pass
-
-    # Fallback: translate individually so alignment is 100% guaranteed
-    out: list[str] = []
-    for raw, cl in zip(items, cleaned):
+    for attempt in range(3):
         try:
-            out.append(_google_translate_single(cl))
+            url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&{qs}"
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=9.5) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, list) and len(data) == len(items):
+                out: list[str] = []
+                for elem in data:
+                    if isinstance(elem, str):
+                        out.append(postprocess_zh(elem))
+                    elif isinstance(elem, list) and elem:
+                        out.append(postprocess_zh(str(elem[0])))
+                    else:
+                        out.append("")
+                if all(out):
+                    return out
         except Exception:
-            out.append(raw)
-    return out
+            time.sleep(0.4 * (attempt + 1))
+
+    # Individual gtx fallback for every item in this small batch
+    results: list[str] = []
+    for raw, cl in zip(items, cleaned):
+        zh = _translate_single_gtx(cl)
+        results.append(zh if zh else raw)
+    return results
 
 
 def translate_strings_cached(texts: list[str], store: Any) -> dict[str, str]:
-    """Return {original_text: zh_text} for all provided strings using SQLite cache + concurrent batch MT."""
+    """Return {original_text: zh_text}. Never caches untranslated English leaks."""
     unique: list[str] = []
     seen: set[str] = set()
     result: dict[str, str] = {}
@@ -155,24 +169,33 @@ def translate_strings_cached(texts: list[str], store: Any) -> dict[str, str]:
     missing: list[str] = []
     for s in unique:
         h = hash_map[s]
-        if h in cached and cached[h]:
-            result[s] = cached[h]
+        c_val = cached.get(h, "")
+        # Only trust cached entry if it genuinely contains Chinese characters!
+        if c_val and has_chinese(c_val):
+            result[s] = c_val
         else:
             missing.append(s)
 
     if not missing:
         return result
 
-    # Chunk missing into batches of 15 and run concurrently
-    batches = [missing[i : i + 15] for i in range(0, len(missing), 15)]
+    # Batches of 10 with max_workers=3 avoids 429 rate-limiting on shared cloud runner IPs
+    batches = [missing[i : i + 10] for i in range(0, len(missing), 10)]
     new_rows: list[tuple[str, str, str]] = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        for batch, zh_list in zip(batches, pool.map(_google_translate_batch, batches)):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        for batch, zh_list in zip(batches, pool.map(_translate_multi_q_json, batches)):
             for orig, zh in zip(batch, zh_list):
+                if not has_chinese(zh):
+                    # Extra single retry if batch item still had no CJK
+                    retry_zh = _translate_single_gtx(preprocess_en(orig))
+                    if has_chinese(retry_zh):
+                        zh = retry_zh
                 final_zh = zh if zh else orig
                 result[orig] = final_zh
-                new_rows.append((hash_map[orig], orig, final_zh))
+                # Strictly NEVER cache untranslated English into SQLite!
+                if has_chinese(final_zh):
+                    new_rows.append((hash_map[orig], orig, final_zh))
 
     if new_rows:
         store.save_translations(new_rows)

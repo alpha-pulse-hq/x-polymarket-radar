@@ -80,7 +80,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         # Persist to SQLite archive and merge with recent stored posts so post-market review has complete 24-48h memory
         STORE.save_posts(fresh_posts)
         STORE.save_polymarket_snapshot(markets)
-        merged_posts = STORE.get_recent_posts(hours=max(r_hours, 48.0), limit=320)
+        merged_posts = STORE.get_recent_posts(hours=max(r_hours, 48.0), limit=420)
 
         # Translate all market questions & post texts to Chinese (cached in SQLite)
         localize_markets_and_posts(markets, merged_posts, STORE)
@@ -90,7 +90,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         review = build_review_digest(markets, raw_clusters, anchors, review_hours=r_hours)
 
         # Strip internal _tokens set before JSON serialization
-        clean_clusters = [{k: v for k, v in c.items() if k != "_tokens"} for c in raw_clusters[:160]]
+        clean_clusters = [{k: v for k, v in c.items() if k != "_tokens"} for c in raw_clusters[:200]]
 
         today_cn = datetime.now(TZ_CN).strftime("%Y-%m-%d")
         STORE.save_daily_digest(today_cn, review)
@@ -140,8 +140,8 @@ TOOLS = [
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["intraday", "review"],
-                    "description": "intraday=盘中异动监控雷达，review=事后因果复盘阅读",
+                    "enum": ["intraday", "vips", "review"],
+                    "description": "intraday=盘中异动监控雷达，vips=政商科技重要人物发声，review=事后因果复盘阅读",
                 },
                 "category": {
                     "type": "string",
@@ -242,7 +242,7 @@ def send_json(obj: dict[str, Any]) -> None:
 
 def handle_call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "open_x_polymarket_radar":
-        mode = args.get("mode") if args.get("mode") in ("intraday", "review") else "intraday"
+        mode = args.get("mode") if args.get("mode") in ("intraday", "vips", "review") else "intraday"
         cat = args.get("category") if args.get("category") in ("all", "us_stocks", "tech_ai", "fed_macro", "geopolitics", "us_policy") else "all"
         do_refresh = bool(args.get("refresh", True))
         state = collect_and_build_state(force_refresh=do_refresh)

@@ -51,21 +51,52 @@ function classifyClientText(txt, fallback = 'us_stocks') {
   return fallback === 'all' ? '' : fallback;
 }
 
+function hasChinese(s) {
+  return ((s || '').match(/[\u4e00-\u9fff]/g) || []).length >= 2;
+}
+
+function detectClientVips(txt) {
+  const s = (txt || '').toLowerCase();
+  const out = [];
+  const rules = [
+    ['特朗普', 'politics', /\b(donald trump|president trump|trump's|\btrump\b)\b/],
+    ['马斯克', 'tech', /\b(elon musk|musk's|\bmusk\b)\b/],
+    ['黄仁勋', 'tech', /\b(jensen huang|ceo huang|\bhuang\b)\b/],
+    ['奥特曼', 'tech', /\b(sam altman|\baltman\b)\b/],
+    ['鲍威尔', 'finance', /\b(jerome powell|chair powell|\bpowell\b)\b/],
+    ['财长贝森特', 'finance', /\b(scott bessent|\bbessent\b)\b/],
+    ['戴蒙(摩根大通)', 'finance', /\b(jamie dimon|\bdimon\b)\b/],
+    ['巴菲特', 'finance', /\b(warren buffett|\bbuffett\b)\b/],
+    ['阿克曼', 'finance', /\b(bill ackman|\backman\b)\b/],
+    ['达利欧', 'finance', /\b(ray dalio|\bdalio\b)\b/],
+    ['扎克伯格', 'tech', /\b(zuckerberg)\b/],
+    ['纳德拉', 'tech', /\b(nadella)\b/],
+    ['普京', 'politics', /\b(putin|kremlin)\b/],
+    ['泽连斯基', 'politics', /\b(zelensky)\b/],
+    ['内塔尼亚胡', 'politics', /\b(netanyahu)\b/],
+  ];
+  for (const [name, group, re] of rules) {
+    if (re.test(s)) out.push({ name, group });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
 async function translateBatchBrowser(texts) {
   const cache = loadZhCache();
-  const missing = texts.filter(t => t && !cache[t]);
+  const missing = texts.filter(t => t && !hasChinese(cache[t]));
   if (missing.length > 0) {
     try {
       const cleaned = missing.map(t => t.replace(/[\r\n]+/g, ' ').replace(/^\s*JUST IN\s*[:：]?\s*/i, '【最新】').replace(/^\s*BREAKING\s*[:：]?\s*/i, '【突发】'));
-      const q = encodeURIComponent(cleaned.join('\n'));
-      const res = await fetchTimeout(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${q}`, 4500);
+      const qs = cleaned.map(c => `q=${encodeURIComponent(c)}`).join('&');
+      const res = await fetchTimeout(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&${qs}`, 5000);
       if (res.ok) {
         const data = await res.json();
-        const merged = (data?.[0] || []).map(seg => seg?.[0] || '').join('');
-        const lines = merged.split('\n');
-        if (lines.length === missing.length) {
+        if (Array.isArray(data) && data.length === missing.length) {
           missing.forEach((orig, idx) => {
-            cache[orig] = (lines[idx] || orig).replace(/^上一篇\s*[:：]\s*/, '【最新】').trim();
+            const rawZh = Array.isArray(data[idx]) ? data[idx][0] : data[idx];
+            const cleanZh = String(rawZh || '').replace(/^上一篇\s*[:：]\s*/, '【最新】').trim();
+            if (hasChinese(cleanZh)) cache[orig] = cleanZh;
           });
           saveZhCache(cache);
         }
@@ -229,14 +260,23 @@ export async function enrichWithBrowserLive(baseData) {
   }
 
   let mergedClusters = baseData.clusters || [];
+  let translatedFreshCount = 0;
   if (freshPosts.length > 0) {
     freshPosts.sort((a, b) => b.latestTs - a.latestTs);
-    const topFresh = freshPosts.slice(0, 15);
+    const topFresh = freshPosts.slice(0, 12);
     const zhMap = await translateBatchBrowser(topFresh.map(p => p.textEn));
+    const validZhPosts = [];
     for (const p of topFresh) {
-      p.text = zhMap[p.textEn] || p.textEn;
+      const zh = zhMap[p.textEn];
+      // Strictly never inject untranslated English posts into the Chinese stream!
+      if (zh && hasChinese(zh)) {
+        p.text = zh;
+        p.vips = detectClientVips(p.textEn);
+        validZhPosts.push(p);
+      }
     }
-    mergedClusters = [...topFresh, ...mergedClusters];
+    translatedFreshCount = validZhPosts.length;
+    mergedClusters = [...validZhPosts, ...mergedClusters];
   }
 
   // Sync primaryMarket prob inside review storylines too
@@ -251,7 +291,7 @@ export async function enrichWithBrowserLive(baseData) {
 
   return {
     liveUpdated: anyLiveHit,
-    newPostsCount: freshPosts.length,
+    newPostsCount: translatedFreshCount,
     data: {
       ...baseData,
       fetchedAt: anyLiveHit ? nowShanghaiIso() : baseData.fetchedAt,

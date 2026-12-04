@@ -17,6 +17,11 @@ CATEGORY_META = {
 }
 
 HANDLE_ZH = {
+    "@realDonaldTrump": "特朗普Truth原帖",
+    "@TechTitans": "科技领袖发声",
+    "@FederalReserve": "美联储官方",
+    "@FinanceTitans": "金融领袖发声",
+    "@PoliticalLeaders": "政要关键表态",
     "@Polymarket": "Polymarket突发",
     "@FinancialJuice": "全球宏观快讯",
     "@Techmeme": "硅谷科技快讯",
@@ -37,6 +42,50 @@ HANDLE_ZH = {
     "@sama": "奥特曼",
     "@WhiteHouse": "美国白宫",
 }
+
+VIP_RULES: list[tuple[str, str, re.Pattern[str]]] = [
+    ("特朗普", "politics", re.compile(r"\b(donald\s+trump|president\s+trump|trump's|trump\s+signals|trump\s+says|trump\s+warns|trump\s+administration|realdonaldtrump|\btrump\b)\b", re.I)),
+    ("马斯克", "tech", re.compile(r"\b(elon\s+musk|musk's|\bmusk\b|elonmusk)\b", re.I)),
+    ("黄仁勋", "tech", re.compile(r"\b(jensen\s+huang|ceo\s+huang|nvidia's\s+huang|\bhuang\b)\b", re.I)),
+    ("奥特曼", "tech", re.compile(r"\b(sam\s+altman|\baltman\b)\b", re.I)),
+    ("阿莫迪(Anthropic)", "tech", re.compile(r"\b(dario\s+amodei|\bamodei\b)\b", re.I)),
+    ("扎克伯格", "tech", re.compile(r"\b(mark\s+zuckerberg|\bzuckerberg\b)\b", re.I)),
+    ("纳德拉", "tech", re.compile(r"\b(satya\s+nadella|\bnadella\b)\b", re.I)),
+    ("皮查伊/谷歌", "tech", re.compile(r"\b(sundar\s+pichai|\bpichai\b|demis\s+hassabis)\b", re.I)),
+    ("库克", "tech", re.compile(r"\b(tim\s+cook)\b", re.I)),
+    ("苏姿丰", "tech", re.compile(r"\b(lisa\s+su)\b", re.I)),
+    ("鲍威尔", "finance", re.compile(r"\b(jerome\s+powell|chair\s+powell|fed's\s+powell|\bpowell\b)\b", re.I)),
+    ("美联储官员", "finance", re.compile(r"\b(waller|bowman|goolsbee|miran|bostic|barkin|kashkari|kugler|federal\s+reserve\s+board)\b", re.I)),
+    ("财长贝森特", "finance", re.compile(r"\b(scott\s+bessent|\bbessent\b)\b", re.I)),
+    ("商务部长卢特尼克", "politics", re.compile(r"\b(howard\s+lutnick|\blutnick\b)\b", re.I)),
+    ("戴蒙(摩根大通)", "finance", re.compile(r"\b(jamie\s+dimon|\bdimon\b)\b", re.I)),
+    ("芬克(贝莱德)", "finance", re.compile(r"\b(larry\s+fink)\b", re.I)),
+    ("巴菲特", "finance", re.compile(r"\b(warren\s+buffett|\bbuffett\b)\b", re.I)),
+    ("达利欧", "finance", re.compile(r"\b(ray\s+dalio|\bdalio\b)\b", re.I)),
+    ("阿克曼", "finance", re.compile(r"\b(bill\s+ackman|\backman\b)\b", re.I)),
+    ("伯里(大空头)", "finance", re.compile(r"\b(michael\s+burry|\bburry\b)\b", re.I)),
+    ("拉加德(欧央行)", "finance", re.compile(r"\b(christine\s+lagarde|\blagarde\b|ecb's\s+rehn)\b", re.I)),
+    ("万斯", "politics", re.compile(r"\b(jd\s+vance|vice\s+president\s+vance)\b", re.I)),
+    ("鲁比奥", "politics", re.compile(r"\b(marco\s+rubio|\brubio\b)\b", re.I)),
+    ("普京", "politics", re.compile(r"\b(vladimir\s+putin|\bputin\b|kremlin)\b", re.I)),
+    ("泽连斯基", "politics", re.compile(r"\b(zelenskyy|\bzelensky\b)\b", re.I)),
+    ("内塔尼亚胡", "politics", re.compile(r"\b(netanyahu)\b", re.I)),
+]
+
+
+def detect_vip_speakers(text_en: str, handle: str = "") -> list[dict[str, str]]:
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if handle == "@realDonaldTrump":
+        found.append({"name": "特朗普", "group": "politics"})
+        seen.add("特朗普")
+    for name, grp, pat in VIP_RULES:
+        if name not in seen and pat.search(text_en or ""):
+            seen.add(name)
+            found.append({"name": name, "group": grp})
+            if len(found) >= 3:
+                break
+    return found
 
 
 def zh_src(handle: str) -> str:
@@ -196,6 +245,8 @@ def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]
     for c in clusters:
         linked = match_market_for_tokens(c["_tokens"], c["category"], markets, mkt_tokens)
         lead = c["lead"]
+        combined_en = " ".join(s.get("textEn") or s.get("text", "") for s in c["sources"][:3])
+        vips = detect_vip_speakers(combined_en, lead["handle"])
         out.append({
             "id": c["id"],
             "handle": lead["handle"],
@@ -215,6 +266,7 @@ def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]
             "resonanceCount": len(c["sources"]),
             "sources": c["sources"],
             "tickers": c["tickers"],
+            "vips": vips,
             "linkedMarket": linked,
             "_tokens": c["_tokens"],
         })

@@ -678,7 +678,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
   .xp-mode-switch {
     width: 100%;
     display: grid;
-    grid-template-columns: 1fr 1fr auto;
+    grid-template-columns: repeat(4, auto);
+    overflow-x: auto;
   }
   .xp-mode-btn {
     text-align: center;

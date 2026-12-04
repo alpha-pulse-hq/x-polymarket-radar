@@ -14,6 +14,8 @@ const CATEGORIES = [
 const KIND_LABELS = {
   bsky: 'X实时镜像',
   rss: '实时快讯源',
+  trump_rss: 'Truth原帖直连',
+  gnews_rss: '人物言论专线',
   x_direct: '原生X直连',
 };
 
@@ -24,6 +26,11 @@ const BOOKMARK_TYPE_LABELS = {
 };
 
 const AUTHOR_ZH_MAP = {
+  '@realDonaldTrump': '特朗普Truth原帖',
+  '@TechTitans': '科技领袖发声',
+  '@FederalReserve': '美联储官方',
+  '@FinanceTitans': '金融领袖发声',
+  '@PoliticalLeaders': '政要关键表态',
   '@Polymarket': 'Polymarket突发',
   '@FinancialJuice': '全球宏观快讯',
   '@Techmeme': '硅谷科技快讯',
@@ -71,7 +78,8 @@ function saveLocalBookmarks(list) {
 }
 
 const state = {
-  mode: 'intraday', // 'intraday' | 'review' | 'bookmarks'
+  mode: 'intraday', // 'intraday' | 'vips' | 'review' | 'bookmarks'
+  vipFilter: 'all', // 'all' | '特朗普' | '马斯克' | 'tech' | 'finance' | 'politics'
   langMode: 'zh', // 'zh' | 'bi'
   category: 'all',
   search: '',
@@ -314,9 +322,10 @@ function renderTopbarHtml() {
         <span>X &amp; Polymarket 跨市场雷达</span>
       </div>
       <div class="xp-mode-switch">
-        <button class="xp-mode-btn ${state.mode === 'intraday' ? 'active' : ''}" data-mode="intraday">⚡ 盘中监控雷达</button>
-        <button class="xp-mode-btn ${state.mode === 'review' ? 'active' : ''}" data-mode="review">📖 事后复盘阅读</button>
-        <button class="xp-mode-btn ${state.mode === 'bookmarks' ? 'active' : ''}" data-mode="bookmarks">⭐ 收藏夹 (${bkCount})</button>
+        <button class="xp-mode-btn ${state.mode === 'intraday' ? 'active' : ''}" data-mode="intraday">⚡ 盘中雷达</button>
+        <button class="xp-mode-btn ${state.mode === 'vips' ? 'active' : ''}" data-mode="vips">🎙️ 重要人物 (${(d?.clusters || []).filter(c => c.vips?.length).length})</button>
+        <button class="xp-mode-btn ${state.mode === 'review' ? 'active' : ''}" data-mode="review">📖 事后复盘</button>
+        <button class="xp-mode-btn ${state.mode === 'bookmarks' ? 'active' : ''}" data-mode="bookmarks">⭐ 收藏 (${bkCount})</button>
       </div>
     </div>
     <div class="xp-actions">
@@ -431,8 +440,9 @@ function renderIntradayHtml() {
   const catShort = id => (CATEGORIES.find(c => c.id === id)?.label || id);
 
   // 3. Right Column: Deduplicated X & Tech/Macro Wire Clusters
-  let clusters = (d.clusters || []).filter(c => matchesFilter(c.category, `${c.handle} ${c.authorName || ''} ${c.text} ${c.textEn || ''}`, c.tickers));
-  if (state.xFilter === 'breaking') clusters = clusters.filter(c => c.isBreaking || c.tier === 'T0');
+  let clusters = (d.clusters || []).filter(c => matchesFilter(c.category, `${c.handle} ${c.authorName || ''} ${(c.vips || []).map(v => v.name).join(' ')} ${c.text} ${c.textEn || ''}`, c.tickers));
+  if (state.xFilter === 'vips') clusters = clusters.filter(c => c.vips && c.vips.length > 0);
+  else if (state.xFilter === 'breaking') clusters = clusters.filter(c => c.isBreaking || c.tier === 'T0');
   else if (state.xFilter === 'resonance') clusters = clusters.filter(c => c.resonanceCount >= 2);
   else if (state.xFilter === 'linked') clusters = clusters.filter(c => c.linkedMarket);
 
@@ -512,6 +522,7 @@ function renderIntradayHtml() {
           </div>
           <select id="xp-x-filter" class="xp-select">
             <option value="all" ${state.xFilter === 'all' ? 'selected' : ''}>全部去重快讯</option>
+            <option value="vips" ${state.xFilter === 'vips' ? 'selected' : ''}>🎙️ 仅看重要人物言论</option>
             <option value="breaking" ${state.xFilter === 'breaking' ? 'selected' : ''}>仅看 T0 / 突发快讯</option>
             <option value="resonance" ${state.xFilter === 'resonance' ? 'selected' : ''}>仅看多源共振 (≥2源)</option>
             <option value="linked" ${state.xFilter === 'linked' ? 'selected' : ''}>仅看已绑定盘口信号</option>
@@ -528,6 +539,7 @@ function renderIntradayHtml() {
                 <div class="xp-post-head">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <span class="xp-badge ${c.tier === 'T0' ? 'warn' : (c.category === 'tech_ai' ? 'tech' : 'neutral')}">${esc(c.tier)} · ${esc(c.categoryLabel)}</span>
+                    ${(c.vips || []).map(v => `<span class="xp-badge warn">🎙️ ${esc(v.name)}</span>`).join('')}
                     <span class="xp-handle">${esc(fmtAuthor(c.handle, c.authorName))}</span>
                     ${c.isBreaking ? `<span class="xp-badge dn">突发</span>` : ''}
                     ${c.resonanceCount > 1 ? `<button class="xp-badge tech" style="border:none;cursor:pointer;" data-toggle-cluster="${esc(c.id)}">多源共振 ×${c.resonanceCount} ${expanded ? '▲' : '▼'}</button>` : ''}
@@ -784,6 +796,89 @@ function renderReviewHtml() {
   `;
 }
 
+function renderVipsHtml() {
+  const allVipPosts = (state.data?.clusters || []).filter(c =>
+    Array.isArray(c.vips) && c.vips.length > 0 &&
+    matchesFilter(c.category, `${c.handle} ${c.authorName || ''} ${c.vips.map(v => v.name).join(' ')} ${c.text} ${c.textEn || ''}`, c.tickers)
+  );
+
+  const pills = [
+    { id: 'all', label: '🌟 全部重要人物' },
+    { id: '特朗普', label: '🇺🇸 特朗普 (含Truth原帖)' },
+    { id: '马斯克', label: '🚀 马斯克 (Elon Musk)' },
+    { id: 'tech', label: '🧠 科技领袖 (黄仁勋 / 奥特曼 / 扎克伯格等)' },
+    { id: 'finance', label: '🏦 金融央行 (鲍威尔 / 贝森特 / 戴蒙 / 巴菲特等)' },
+    { id: 'politics', label: '🌍 国际政要 (万斯 / 鲁比奥 / 普京 / 内塔尼亚胡等)' },
+  ];
+
+  const filtered = allVipPosts.filter(c => {
+    if (state.vipFilter === 'all') return true;
+    if (state.vipFilter === '特朗普' || state.vipFilter === '马斯克') {
+      return c.vips.some(v => v.name === state.vipFilter);
+    }
+    if (state.vipFilter === 'politics') {
+      return c.vips.some(v => v.group === 'politics' && v.name !== '特朗普');
+    }
+    return c.vips.some(v => v.group === state.vipFilter);
+  });
+
+  return `
+    <div class="xp-review-stack">
+      <div class="xp-panel" style="padding:11px 14px;display:flex;flex-direction:column;gap:9px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div style="font-size:14px;font-weight:800;">🎙️ 政商科技核心人物实时发言与动态追踪 (${filtered.length} 条)</div>
+          <div style="font-size:11.5px;color:var(--muted);">聚合特朗普 Truth Social 原帖、美联储官方声明及马斯克/硅谷/华尔街领袖实时表态，并自动关联 Polymarket 定价</div>
+        </div>
+        <div class="xp-cat-pills">
+          ${pills.map(p => `
+            <button class="xp-cat-pill ${state.vipFilter === p.id ? 'active' : ''}" data-vip-filter="${esc(p.id)}">
+              <span>${esc(p.label)}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <section class="xp-panel">
+        <div>
+          ${filtered.length === 0 ? `<div style="padding:36px;text-align:center;color:var(--muted);">当前人物筛选下暂无最新发言记录</div>` : filtered.map(c => {
+            const lm = c.linkedMarket;
+            const starred = isBookmarked('post', c.id);
+            return `
+              <div class="xp-post-row">
+                <div class="xp-post-head">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    ${c.vips.map(v => `<span class="xp-badge warn" style="font-size:11.5px;padding:2px 8px;">🎙️ ${esc(v.name)}</span>`).join('')}
+                    <span class="xp-badge ${c.category === 'tech_ai' ? 'tech' : 'neutral'}">${esc(c.categoryLabel)}</span>
+                    <span class="xp-handle">${esc(fmtAuthor(c.handle, c.authorName))}</span>
+                    ${c.resonanceCount > 1 ? `<span class="xp-badge tech">多源共振 ×${c.resonanceCount}</span>` : ''}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
+                    <span>${fmtAgo(c.latestTs)} (${fmtTime(c.latestIso, true)})</span>
+                    <button class="xp-btn ghost" data-star-type="post" data-star-id="${esc(c.id)}" data-star-title="${esc(c.vips.map(v => v.name).join('/') + ': ' + c.text.slice(0, 75))}">${starred ? '★ 已藏' : '☆ 收藏'}</button>
+                    <button class="xp-btn ghost" data-ext-url="${esc(c.url)}">↗ 原链</button>
+                  </div>
+                </div>
+                <div class="xp-post-text" style="font-size:13.2px;line-height:1.54;">${renderBiText(c.text, c.textEn)}</div>
+                ${(c.tickers && c.tickers.length) ? `
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    ${c.tickers.map(tk => `<span class="xp-badge neutral">$${esc(tk)}</span>`).join('')}
+                  </div>
+                ` : ''}
+                ${lm ? `
+                  <div class="xp-linked-pm" data-ext-url="${esc(lm.url)}">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🎯 对应 Polymarket 定价: <b>${esc(lm.question)}</b></span>
+                    <span style="white-space:nowrap;font-weight:700;" class="${lm.chg1h >= 0 ? 'xp-up' : 'xp-dn'}">${lm.prob}% (1h ${fmtDelta(lm.chg1h)} / 24h ${fmtDelta(lm.chg24h)})</span>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
 function renderBookmarksHtml() {
   const bks = state.data?.bookmarks || [];
   return `
@@ -979,6 +1074,13 @@ function bindBodyEvents(root) {
     });
   });
 
+  root.querySelectorAll('[data-vip-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.vipFilter = btn.getAttribute('data-vip-filter') || 'all';
+      renderAll();
+    });
+  });
+
   const searchEl = root.querySelector('#xp-search-input');
   if (searchEl) {
     searchEl.addEventListener('input', e => {
@@ -1169,7 +1271,8 @@ function renderAll() {
   if (!root) return;
 
   let mainContent = '';
-  if (state.mode === 'review') mainContent = renderReviewHtml();
+  if (state.mode === 'vips') mainContent = renderVipsHtml();
+  else if (state.mode === 'review') mainContent = renderReviewHtml();
   else if (state.mode === 'bookmarks') mainContent = renderBookmarksHtml();
   else mainContent = renderIntradayHtml();
 

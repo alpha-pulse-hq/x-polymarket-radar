@@ -1,0 +1,78 @@
+name: Update & Deploy X-Polymarket Radar
+
+on:
+  schedule:
+    # Runs every 15 minutes 24/7 in the cloud to refresh Polymarket, X wires & Chinese translations
+    - cron: '*/15 * * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "radar-pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Restore SQLite translation & 48h history cache
+        uses: actions/cache@v4
+        with:
+          path: data/radar.db
+          key: radar-db-${{ github.run_id }}
+          restore-keys: |
+            radar-db-
+
+      - name: Install UI bundler dependencies & build frontend
+        working-directory: ui
+        run: |
+          npm install --no-audit --no-fund
+          node build.mjs
+
+      - name: Fetch live Polymarket + X feeds, translate to Chinese & build static site
+        env:
+          # Optional: set RADAR_PASSCODE in GitHub Repository Variables if you want a password gate
+          RADAR_PASSCODE: ${{ vars.RADAR_PASSCODE }}
+          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+        run: |
+          python server/build_public_site.py
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public_site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Optional Deploy to Cloudflare Pages (faster in mainland China WeChat)
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy public_site --project-name=${{ vars.CF_PAGES_PROJECT || 'x-polymarket-radar' }} --branch=main

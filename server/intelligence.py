@@ -1,0 +1,546 @@
+"""Signal deduplication, cross-market linking, intraday alerts, and post-market storyline synthesis."""
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timezone, timedelta
+from typing import Any
+
+TZ_CN = timezone(timedelta(hours=8))
+
+CATEGORY_META = {
+    "us_stocks": {"label": "美股与大盘", "short": "美股", "anchor": "NQ"},
+    "tech_ai": {"label": "重大科技 / AI", "short": "科技/AI", "anchor": "NVDA"},
+    "fed_macro": {"label": "金融经济 / 联储", "short": "宏观/联储", "anchor": "US10Y"},
+    "geopolitics": {"label": "地缘政治", "short": "地缘", "anchor": "WTI"},
+    "us_policy": {"label": "政局与监管", "short": "政局/政策", "anchor": "ES"},
+}
+
+HANDLE_ZH = {
+    "@Polymarket": "Polymarket突发",
+    "@FinancialJuice": "全球宏观快讯",
+    "@Techmeme": "硅谷科技快讯",
+    "@sentdefender": "地缘军情雷达",
+    "@NickTimiraos": "新美联储通讯社",
+    "@unusual_whales": "美股异动巨鲸",
+    "@zerohedge": "华尔街零对冲",
+    "@verge": "TheVerge科技",
+    "@Barchart": "美股图表数据",
+    "@WSJ": "华尔街日报",
+    "@business": "彭博社",
+    "@FT": "英国金融时报",
+    "@Reuters": "路透社",
+    "@CNBC": "CNBC财经",
+    "@DeItaone": "Walter极速电报",
+    "@KobeissiLetter": "Kobeissi宏观",
+    "@elonmusk": "马斯克",
+    "@sama": "奥特曼",
+    "@WhiteHouse": "美国白宫",
+}
+
+
+def zh_src(handle: str) -> str:
+    z = HANDLE_ZH.get(handle)
+    return f"{z}({handle})" if z else handle
+
+STOPWORDS = {
+    "the", "and", "for", "that", "with", "this", "from", "have", "has", "will", "are", "was", "were",
+    "into", "over", "after", "before", "about", "amid", "says", "said", "new", "more", "than", "its",
+    "his", "her", "their", "they", "you", "who", "what", "when", "where", "why", "how", "can", "may",
+    "could", "would", "should", "just", "breaking", "update", "live", "news", "report", "reports",
+    "year", "years", "today", "week", "month", "december", "january", "2026", "2027", "end", "out",
+    "hit", "set", "sets", "first", "next", "now", "via", "per", "also", "not", "but", "all", "any",
+    "one", "two", "top", "high", "low", "market", "markets", "company", "united", "states",
+}
+
+SYNONYM_CANON = {
+    "nvda": "nvidia", "huang": "nvidia", "jensen": "nvidia", "h100": "nvidia", "b200": "nvidia",
+    "fomc": "fed", "powell": "fed", "miran": "fed", "interest": "rates", "bps": "rates", "cut": "rates", "cuts": "rates",
+    "gpt": "openai", "chatgpt": "openai", "altman": "openai",
+    "claude": "anthropic",
+    "musk": "elon", "starship": "spacex",
+    "tehran": "iran", "idf": "israel", "netanyahu": "israel",
+    "kremlin": "russia", "kyiv": "ukraine",
+    "btc": "bitcoin", "saylor": "bitcoin",
+    "tariffs": "tariff", "senators": "senate", "testifies": "hearing", "testify": "hearing",
+}
+
+WORD_RE = re.compile(r"[a-zA-Z0-9]{3,}")
+
+
+def tokenize(text: str) -> set[str]:
+    words = set()
+    for w in WORD_RE.findall((text or "").lower()):
+        if w in STOPWORDS or w.isdigit():
+            continue
+        words.add(SYNONYM_CANON.get(w, w))
+    return words
+
+
+def similarity(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    union = len(a | b)
+    return inter / union
+
+
+def match_market_for_tokens(tokens: set[str], cat: str, markets: list[dict[str, Any]], mkt_tokens: dict[str, set[str]]) -> dict[str, Any] | None:
+    best_score = 0.0
+    best_m = None
+    for m in markets:
+        mt = mkt_tokens.get(m["id"], set())
+        inter = tokens & mt
+        if not inter:
+            continue
+        # Boost specific shared tokens and matching category
+        score = len(inter) * 1.3 + similarity(tokens, mt) * 4.0
+        if m.get("category") == cat:
+            score += 0.6
+        if score > best_score:
+            best_score = score
+            best_m = m
+    if best_score >= 2.2 and best_m is not None:
+        return {
+            "id": best_m["id"],
+            "question": best_m["question"],
+            "questionEn": best_m.get("questionEn", best_m["question"]),
+            "prob": best_m["prob"],
+            "chg1h": best_m["chg1h"],
+            "chg24h": best_m["chg24h"],
+            "url": best_m["url"],
+        }
+    return None
+
+
+def _mkt_raw_text(m: dict[str, Any]) -> str:
+    return f"{m.get('eventTitleEn') or m.get('eventTitle', '')} {m.get('questionEn') or m.get('question', '')}"
+
+
+def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Cluster near-duplicate / multi-source breaking posts within a 4-hour window."""
+    mkt_tokens = {m["id"]: tokenize(_mkt_raw_text(m)) for m in markets}
+    # Process oldest -> newest so first reporter is captured accurately, then sort clusters newest first
+    chron = sorted(posts, key=lambda p: p.get("createdTs", 0))
+    clusters: list[dict[str, Any]] = []
+
+    for p in chron:
+        toks = tokenize(p.get("textEn") or p.get("text", ""))
+        matched_cluster = None
+        for c in reversed(clusters[-80:]):
+            if abs(p["createdTs"] - c["latestTs"]) > 4 * 3600:
+                continue
+            inter = toks & c["_tokens"]
+            sim = similarity(toks, c["_tokens"])
+            if sim >= 0.34 or (len(inter) >= 3 and sim >= 0.22):
+                matched_cluster = c
+                break
+
+        if matched_cluster is None:
+            clusters.append({
+                "id": p["id"],
+                "lead": p,
+                "firstTs": p["createdTs"],
+                "firstIso": p["createdIso"],
+                "latestTs": p["createdTs"],
+                "latestIso": p["createdIso"],
+                "category": p.get("category", "us_stocks"),
+                "isBreaking": bool(p.get("isBreaking")),
+                "tier": p.get("tier", "T1"),
+                "tickers": list(p.get("tickers", [])),
+                "sources": [{
+                    "handle": p["handle"],
+                    "authorName": p["authorName"],
+                    "tier": p.get("tier", "T1"),
+                    "channel": p.get("channel", "Wire"),
+                    "createdIso": p["createdIso"],
+                    "createdTs": p["createdTs"],
+                    "text": p["text"],
+                    "textEn": p.get("textEn", p["text"]),
+                    "url": p["url"],
+                }],
+                "_handles": {p["handle"]},
+                "_tokens": set(toks),
+            })
+        else:
+            matched_cluster["latestTs"] = max(matched_cluster["latestTs"], p["createdTs"])
+            matched_cluster["latestIso"] = p["createdIso"] if p["createdTs"] >= matched_cluster["latestTs"] else matched_cluster["latestIso"]
+            matched_cluster["_tokens"] |= toks
+            if p.get("isBreaking"):
+                matched_cluster["isBreaking"] = True
+            if p.get("tier") == "T0":
+                matched_cluster["tier"] = "T0"
+                matched_cluster["lead"] = p
+            elif matched_cluster["lead"].get("tier") == "T2" and p.get("tier") == "T1":
+                matched_cluster["lead"] = p
+            for tk in p.get("tickers", []):
+                if tk not in matched_cluster["tickers"] and len(matched_cluster["tickers"]) < 6:
+                    matched_cluster["tickers"].append(tk)
+            if p["handle"] not in matched_cluster["_handles"]:
+                matched_cluster["_handles"].add(p["handle"])
+                matched_cluster["sources"].append({
+                    "handle": p["handle"],
+                    "authorName": p["authorName"],
+                    "tier": p.get("tier", "T1"),
+                    "channel": p.get("channel", "Wire"),
+                    "createdIso": p["createdIso"],
+                    "createdTs": p["createdTs"],
+                    "text": p["text"],
+                    "textEn": p.get("textEn", p["text"]),
+                    "url": p["url"],
+                })
+
+    out: list[dict[str, Any]] = []
+    for c in clusters:
+        linked = match_market_for_tokens(c["_tokens"], c["category"], markets, mkt_tokens)
+        lead = c["lead"]
+        out.append({
+            "id": c["id"],
+            "handle": lead["handle"],
+            "authorName": lead["authorName"],
+            "tier": c["tier"],
+            "channel": lead.get("channel", "Wire"),
+            "text": lead["text"],
+            "textEn": lead.get("textEn", lead["text"]),
+            "url": lead["url"],
+            "category": c["category"],
+            "categoryLabel": CATEGORY_META.get(c["category"], CATEGORY_META["us_stocks"])["short"],
+            "isBreaking": c["isBreaking"],
+            "firstTs": c["firstTs"],
+            "firstIso": c["firstIso"],
+            "latestTs": c["latestTs"],
+            "latestIso": c["latestIso"],
+            "resonanceCount": len(c["sources"]),
+            "sources": c["sources"],
+            "tickers": c["tickers"],
+            "linkedMarket": linked,
+            "_tokens": c["_tokens"],
+        })
+
+    out.sort(key=lambda x: x["latestTs"], reverse=True)
+    return out
+
+
+def build_flash_alerts(
+    markets: list[dict[str, Any]],
+    clusters: list[dict[str, Any]],
+    cfg: dict[str, Any],
+) -> list[dict[str, Any]]:
+    alerts: list[dict[str, Any]] = []
+    now_ts = int(time.time())
+    th_1h = float(cfg.get("alertProb1hPct", 2.5))
+    th_24h = float(cfg.get("alertProb24hPct", 6.0))
+
+    # 1. Cross-verified resonance (recent X cluster linked to moving Polymarket contract)
+    seen_mkt = set()
+    for c in clusters:
+        if now_ts - c["latestTs"] > 6 * 3600:
+            continue
+        lm = c.get("linkedMarket")
+        if lm and (abs(lm.get("chg1h", 0)) >= 1.5 or abs(lm.get("chg24h", 0)) >= 4.0 or c["resonanceCount"] >= 2):
+            if lm["id"] in seen_mkt:
+                continue
+            seen_mkt.add(lm["id"])
+            alerts.append({
+                "kind": "resonance",
+                "badge": "⚡ 推文×赔率共振",
+                "severity": "high",
+                "category": c["category"],
+                "title": f"{lm['question']} → {lm['prob']}% ({lm['chg1h']:+.1f}% 1h / {lm['chg24h']:+.1f}% 24h)",
+                "detail": f"{zh_src(c['handle'])}{' 等' + str(c['resonanceCount']) + '源' if c['resonanceCount'] > 1 else ''}：{c['text'][:110]}",
+                "timeIso": c["latestIso"],
+                "marketId": lm["id"],
+                "url": lm["url"],
+            })
+
+    # 2. Pure Polymarket sharp odds moves / intraday whipsaws
+    for m in markets:
+        if m["id"] in seen_mkt:
+            continue
+        if abs(m["chg1h"]) >= th_1h or abs(m["chg24h"]) >= th_24h or m.get("range24h", 0) >= 8.0:
+            seen_mkt.add(m["id"])
+            dir_tag = "飙升" if (m["chg1h"] > 0 or m["chg24h"] > 0) else "跳水"
+            alerts.append({
+                "kind": "odds_spike",
+                "badge": f"📊 赔率{dir_tag}",
+                "severity": "high" if abs(m["chg1h"]) >= th_1h else "medium",
+                "category": m["category"],
+                "title": f"{m['question']} 现报 {m['prob']}%",
+                "detail": f"1h {m['chg1h']:+.1f}% · 24h {m['chg24h']:+.1f}% · 日内振幅 {m.get('range24h', 0):.1f}% · 24h量 ${m['vol24h']:,.0f}",
+                "timeIso": datetime.now(TZ_CN).isoformat(timespec="seconds"),
+                "marketId": m["id"],
+                "url": m["url"],
+            })
+
+    # 3. Multi-source or T0/Breaking X alerts within last 3 hours
+    for c in clusters:
+        if now_ts - c["latestTs"] > 3 * 3600:
+            continue
+        if c["resonanceCount"] >= 2 or c["isBreaking"] or c["tier"] == "T0":
+            alerts.append({
+                "kind": "breaking_x",
+                "badge": f"📡 多源突发 ×{c['resonanceCount']}" if c["resonanceCount"] >= 2 else "🚨 突发快讯",
+                "severity": "high" if c["resonanceCount"] >= 2 else "medium",
+                "category": c["category"],
+                "title": f"{zh_src(c['handle'])} · {c['categoryLabel']}",
+                "detail": c["text"][:130],
+                "timeIso": c["latestIso"],
+                "postId": c["id"],
+                "url": c["url"],
+            })
+
+    # Sort high severity first, cap at 8 crisp items
+    sev_rank = {"high": 0, "medium": 1}
+    kind_rank = {"resonance": 0, "odds_spike": 1, "breaking_x": 2}
+    alerts.sort(key=lambda a: (sev_rank.get(a["severity"], 2), kind_rank.get(a["kind"], 3)))
+    return alerts[:8]
+
+
+def _lookup_prob_impact(history: list[dict[str, float]], event_ts: int) -> dict[str, float | None]:
+    if not history:
+        return {"probAt": None, "probAfter": None, "deltaAfter": None}
+    # Find closest point to event_ts
+    closest = min(history, key=lambda pt: abs(pt["t"] - event_ts))
+    # Only annotate if event_ts is within curve range (+-3h buffer)
+    if event_ts < history[0]["t"] - 3 * 3600 or event_ts > history[-1]["t"] + 3 * 3600:
+        return {"probAt": closest["p"], "probAfter": history[-1]["p"], "deltaAfter": round(history[-1]["p"] - closest["p"], 1)}
+    target_after = event_ts + 3600
+    after_pt = min(history, key=lambda pt: abs(pt["t"] - target_after))
+    if after_pt["t"] < closest["t"]:
+        after_pt = history[-1]
+    return {
+        "probAt": round(closest["p"], 1),
+        "probAfter": round(after_pt["p"], 1),
+        "deltaAfter": round(after_pt["p"] - closest["p"], 1),
+        "curveTs": closest["t"],
+    }
+
+
+def build_review_digest(
+    markets: list[dict[str, Any]],
+    clusters: list[dict[str, Any]],
+    anchors: list[dict[str, Any]],
+    review_hours: float = 24.0,
+) -> dict[str, Any]:
+    cutoff = int(time.time() - max(review_hours, 24.0) * 3600)
+    recent_clusters = [c for c in clusters if c["latestTs"] >= cutoff] or clusters[:60]
+    anchor_by_id = {a["id"]: a for a in anchors}
+
+    # 1. Domain Pulse Cards across all 5 pillars
+    domain_cards: list[dict[str, Any]] = []
+    for cat_key, meta in CATEGORY_META.items():
+        cat_mkts = [m for m in markets if m["category"] == cat_key]
+        cat_posts = [c for c in recent_clusters if c["category"] == cat_key]
+        top_mover = max(cat_mkts, key=lambda m: abs(m["chg24h"]) + abs(m["chg1h"]) * 2.0 + m.get("range24h", 0) * 0.3, default=None)
+        top_post = cat_posts[0] if cat_posts else None
+        anc = anchor_by_id.get(meta["anchor"])
+        max_delta = max((abs(m["chg24h"]) for m in cat_mkts), default=0.0)
+        pulse = "剧烈博弈" if max_delta >= 7.0 else ("异动升温" if (max_delta >= 2.5 or len(cat_posts) >= 8) else "平稳跟踪")
+        domain_cards.append({
+            "category": cat_key,
+            "label": meta["label"],
+            "short": meta["short"],
+            "pulse": pulse,
+            "marketCount": len(cat_mkts),
+            "postCount": len(cat_posts),
+            "topMarket": {
+                "question": top_mover["question"],
+                "prob": top_mover["prob"],
+                "chg24h": top_mover["chg24h"],
+                "chg1h": top_mover["chg1h"],
+                "url": top_mover["url"],
+            } if top_mover else None,
+            "topHeadline": f"{zh_src(top_post['handle'])}：{top_post['text'][:90]}" if top_post else "暂无近期关键快讯",
+            "anchor": {
+                "name": anc["name"],
+                "price": anc["price"],
+                "changePct": anc["changePct"],
+                "changeBp": anc["changeBp"],
+            } if anc else None,
+        })
+
+    # 2. Biggest Movers & Intraday Whipsaws Leaderboard
+    def find_attribution(m: dict[str, Any]) -> str:
+        mt = tokenize(_mkt_raw_text(m))
+        best_c = None
+        best_s = 0.0
+        for c in recent_clusters:
+            inter = mt & c["_tokens"]
+            s = len(inter) * 1.4 + similarity(mt, c["_tokens"]) * 3.0 + (0.5 if c["category"] == m["category"] else 0.0)
+            if s > best_s:
+                best_s = s
+                best_c = c
+        if best_c and best_s >= 1.8:
+            return f"{zh_src(best_c['handle'])}：{best_c['text'][:95]}"
+        return f"盘口资金驱动 · 24h成交 ${m['vol24h']:,.0f}"
+
+    sorted_up = sorted([m for m in markets if m["chg24h"] > 0.05], key=lambda x: (x["chg24h"], x["vol24h"]), reverse=True)[:5]
+    sorted_dn = sorted([m for m in markets if m["chg24h"] < -0.05], key=lambda x: (x["chg24h"], -x["vol24h"]))[:5]
+    sorted_whip = sorted([m for m in markets if m.get("range24h", 0) >= 1.5], key=lambda x: (x.get("range24h", 0), x["vol24h"]), reverse=True)[:5]
+
+    def pack_mover(m: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": m["id"],
+            "question": m["question"],
+            "category": m["category"],
+            "categoryLabel": CATEGORY_META.get(m["category"], CATEGORY_META["us_stocks"])["short"],
+            "prob": m["prob"],
+            "chg1h": m["chg1h"],
+            "chg24h": m["chg24h"],
+            "low24h": m.get("low24h", m["prob"]),
+            "high24h": m.get("high24h", m["prob"]),
+            "range24h": m.get("range24h", 0.0),
+            "vol24h": m["vol24h"],
+            "url": m["url"],
+            "attribution": find_attribution(m),
+        }
+
+    movers = {
+        "risers": [pack_mover(m) for m in sorted_up],
+        "fallers": [pack_mover(m) for m in sorted_dn],
+        "whipsaws": [pack_mover(m) for m in sorted_whip],
+    }
+
+    # 3. Event Storylines (Causal Timeline + Annotated Polymarket Curve)
+    # Seed storylines from top Polymarket events across all 5 categories + unlinked major X clusters
+    storylines: list[dict[str, Any]] = []
+    used_post_ids: set[str] = set()
+    used_event_ids: set[str] = set()
+
+    # Ensure balanced coverage across categories first, then highest anomaly
+    seed_markets: list[dict[str, Any]] = []
+    for cat_key in ("tech_ai", "us_stocks", "fed_macro", "geopolitics", "us_policy"):
+        for m in markets:
+            if m["category"] == cat_key and m["eventId"] not in used_event_ids and m.get("history"):
+                seed_markets.append(m)
+                used_event_ids.add(m["eventId"])
+                break
+    for m in markets:
+        if len(seed_markets) >= 8:
+            break
+        if m["eventId"] not in used_event_ids and m.get("history"):
+            seed_markets.append(m)
+            used_event_ids.add(m["eventId"])
+
+    for idx, pm in enumerate(seed_markets[:7]):
+        pm_tokens = tokenize(_mkt_raw_text(pm))
+        matched_posts: list[tuple[float, dict[str, Any]]] = []
+        for c in recent_clusters:
+            inter = pm_tokens & c["_tokens"]
+            score = len(inter) * 1.5 + similarity(pm_tokens, c["_tokens"]) * 4.0
+            if c["category"] == pm["category"] and len(inter) >= 1:
+                score += 1.0
+            if score >= 2.0:
+                matched_posts.append((score, c))
+
+        # Fallback: if a major Polymarket event has few direct lexical matches, attach top breaking posts in same category
+        if len(matched_posts) < 2:
+            for c in recent_clusters:
+                if c["category"] == pm["category"] and c["id"] not in {x[1]["id"] for x in matched_posts}:
+                    matched_posts.append((1.0, c))
+                    if len(matched_posts) >= 4:
+                        break
+
+        matched_posts.sort(key=lambda x: (x[0], x[1]["resonanceCount"]), reverse=True)
+        chosen_posts = [x[1] for x in matched_posts[:6]]
+        # Sort chronologically (oldest -> newest) for causal reading!
+        chosen_posts.sort(key=lambda x: x["firstTs"])
+        for cp in chosen_posts:
+            used_post_ids.add(cp["id"])
+
+        timeline_nodes = []
+        for step_i, cp in enumerate(chosen_posts, start=1):
+            impact = _lookup_prob_impact(pm.get("history", []), cp["firstTs"])
+            timeline_nodes.append({
+                "index": step_i,
+                "postId": cp["id"],
+                "timeIso": cp["firstIso"],
+                "ts": cp["firstTs"],
+                "curveTs": impact.get("curveTs") or cp["firstTs"],
+                "handle": cp["handle"],
+                "authorName": cp["authorName"],
+                "tier": cp["tier"],
+                "resonanceCount": cp["resonanceCount"],
+                "text": cp["text"],
+                "textEn": cp.get("textEn", cp["text"]),
+                "url": cp["url"],
+                "probAt": impact["probAt"],
+                "probAfter": impact["probAfter"],
+                "deltaAfter": impact["deltaAfter"],
+            })
+
+        siblings = [
+            {"id": sm["id"], "question": sm["question"], "questionEn": sm.get("questionEn", sm["question"]), "prob": sm["prob"], "chg24h": sm["chg24h"], "url": sm["url"]}
+            for sm in markets
+            if sm["id"] != pm["id"] and (sm["eventId"] == pm["eventId"] or (sm["category"] == pm["category"] and len(pm_tokens & tokenize(_mkt_raw_text(sm))) >= 2))
+        ][:3]
+
+        cat_meta = CATEGORY_META.get(pm["category"], CATEGORY_META["us_stocks"])
+        anc = anchor_by_id.get(cat_meta["anchor"])
+        anc_str = ""
+        if anc and anc.get("price") is not None:
+            delta_txt = f"{anc['changeBp']:+.1f}bp" if anc["kind"] == "yield" and anc.get("changeBp") is not None else f"{(anc.get('changePct') or 0):+.2f}%"
+            anc_str = f"联动资产 {anc['name']} 现报 {anc['price']} ({delta_txt})。"
+
+        takeaway = (
+            f"【{cat_meta['label']}】核心合约「{pm['question']}」当前定价 {pm['prob']}% "
+            f"（1h {pm['chg1h']:+.1f}% / 24h {pm['chg24h']:+.1f}%，日内区间 {pm.get('low24h', pm['prob'])}%–{pm.get('high24h', pm['prob'])}%），"
+            f"24h 成交额 ${pm['vol24h']:,.0f}。关联 {len(timeline_nodes)} 条关键信源节点。{anc_str}"
+        )
+
+        storylines.append({
+            "id": f"story_{pm['id']}",
+            "rank": idx + 1,
+            "title": pm["question"],
+            "subtitle": pm["eventTitle"] if pm["eventTitle"] != pm["question"] else "",
+            "category": pm["category"],
+            "categoryLabel": cat_meta["label"],
+            "shortLabel": cat_meta["short"],
+            "takeaway": takeaway,
+            "primaryMarket": pm,
+            "siblingMarkets": siblings,
+            "anchor": anc,
+            "timeline": timeline_nodes,
+        })
+
+    # 4. Also add a Pure Tech/Stock X Hot Topic card if a major multi-source X cluster wasn't attached to a Polymarket curve
+    unattached_hot = [
+        c for c in recent_clusters
+        if c["id"] not in used_post_ids and (c["resonanceCount"] >= 2 or c["category"] == "tech_ai")
+    ][:5]
+
+    # 5. Build Markdown Briefing for 1-click export / copy / AI follow-up
+    now_str = datetime.now(TZ_CN).strftime("%Y-%m-%d %H:%M")
+    md_lines = [
+        f"# X & Polymarket 跨市场监控与复盘简报 ({now_str} 北京时间)",
+        "",
+        "## 一、 五大板块盘面脉搏",
+    ]
+    for dc in domain_cards:
+        tm = dc["topMarket"]
+        tm_txt = f"{tm['question']} ({tm['prob']}%, 24h {tm['chg24h']:+.1f}%)" if tm else "暂无活跃合约"
+        md_lines.append(f"- **{dc['label']} [{dc['pulse']}]**：焦点盘口 `{tm_txt}` ｜ 最新快讯：{dc['topHeadline']}")
+    md_lines.extend(["", "## 二、 事件因果复盘主线"])
+    for st in storylines[:5]:
+        md_lines.append(f"### {st['rank']}. [{st['shortLabel']}] {st['title']}")
+        md_lines.append(f"- **复盘结论**：{st['takeaway']}")
+        for nd in st["timeline"][:4]:
+            t_hm = nd["timeIso"][11:16] if len(nd["timeIso"]) >= 16 else nd["timeIso"]
+            p_tag = f" *(当时赔率 {nd['probAt']}% → 1h后 {nd['deltaAfter']:+.1f}%)*" if nd.get("probAt") is not None and nd.get("deltaAfter") is not None else ""
+            md_lines.append(f"  - `{t_hm}` **{nd['handle']}**: {nd['text'][:120]}{p_tag}")
+        md_lines.append("")
+
+    return {
+        "generatedAt": datetime.now(TZ_CN).isoformat(timespec="seconds"),
+        "reviewHours": review_hours,
+        "domainCards": domain_cards,
+        "movers": movers,
+        "storylines": storylines,
+        "unattachedHot": [
+            {k: v for k, v in c.items() if k != "_tokens"}
+            for c in unattached_hot
+        ],
+        "markdownBrief": "\n".join(md_lines),
+    }

@@ -1,0 +1,14 @@
+# Local runtime data & private API keys (never commit!)
+data/config.json
+data/latest_snapshot.json
+data/radar.db
+data/radar.db-journal
+
+# Build artifacts
+ui/node_modules/
+ui/dist/
+dist/
+public_site/
+__pycache__/
+*.pyc
+.env

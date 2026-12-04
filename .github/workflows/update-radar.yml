@@ -2,8 +2,8 @@ name: Update & Deploy X-Polymarket Radar
 
 on:
   schedule:
-    # Runs every 15 minutes 24/7 in the cloud to refresh Polymarket, X wires & Chinese translations
-    - cron: '*/15 * * * *'
+    # Request high-frequency cloud runs (every 5 min) so base snapshot stays fresh even on restricted networks
+    - cron: '*/5 * * * *'
   push:
     branches: [main]
   workflow_dispatch:

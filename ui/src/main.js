@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { renderMiniSparkline, renderAnnotatedStoryChart } from './charts.js';
+import { enrichWithBrowserLive } from './live-web.js';
 
 const CATEGORIES = [
   { id: 'all', label: '全部板块', icon: '🌐' },
@@ -220,14 +221,23 @@ async function refreshRadar(force = true, customHours = null) {
     state.busy = true;
     renderTopbarOnly();
     try {
-      const resp = await fetch(`./radar-data.json?t=${Date.now()}`, { cache: 'no-store' });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const fresh = await resp.json();
-      fresh.bookmarks = loadLocalBookmarks();
-      state.data = fresh;
-      state.archiveDate = 'live';
-      state.archiveView = null;
-      if (force) showToast(`✅ 已同步云端最新盘面 (${fmtTime(fresh.fetchedAt)})`);
+      let base = state.data;
+      try {
+        const resp = await fetch(`./radar-data.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (resp.ok) base = await resp.json();
+      } catch {}
+      const { data: liveMerged, liveUpdated, newPostsCount } = await enrichWithBrowserLive(base);
+      if (liveMerged) {
+        liveMerged.bookmarks = loadLocalBookmarks();
+        state.data = liveMerged;
+        state.archiveDate = 'live';
+        state.archiveView = null;
+      }
+      if (force) {
+        showToast(liveUpdated
+          ? `⚡ 已实时直连刷新盘口与快讯${newPostsCount ? ` (+${newPostsCount}条新快讯)` : ''}`
+          : `✅ 已同步云端最新快照 (${fmtTime(state.data?.fetchedAt)})`);
+      }
     } catch (e) {
       if (force) showToast(`同步提示: 当前展示内置最新快照`);
     } finally {

@@ -551,66 +551,82 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
     # RSS 2.0 <item>
     items = root.findall(".//item")
     if items:
-        for item in items[:18]:
+        dc_creator_tag = "{http://purl.org/dc/elements/1.1/}creator"
+        for item in items[:20]:
             title = clean_html_text(item.findtext("title") or "")
             desc = clean_html_text(item.findtext("description") or "")
             link = (item.findtext("link") or "").strip()
             pub = item.findtext("pubDate") or item.findtext("{http://purl.org/dc/elements/1.1/}date") or ""
-            # Clean Techmeme sponsor/author prefix noise if needed, keep crisp headline
+            creators = [clean_html_text(c.text or "") for c in item.findall(dc_creator_tag) if c.text and len(c.text.strip()) < 45]
+            byline = f" (记者: {', '.join(creators[:2])})" if creators and src["id"].startswith("scoop_") else ""
             full_txt = title
-            if desc and len(title) < 90 and src["id"] not in ("wire_techmeme", "wire_fj"):
-                snippet = desc[:180].rsplit(" ", 1)[0]
+            if desc and len(title) < 110 and src["id"] not in ("wire_techmeme", "wire_fj"):
+                snippet = desc[:200].rsplit(" ", 1)[0]
                 if snippet.lower() not in title.lower():
                     full_txt = f"{title} — {snippet}"
+            if byline:
+                full_txt = f"{full_txt}{byline}"
             if not full_txt or not is_market_relevant(full_txt, specialist=bool(src.get("specialist"))):
                 continue
             ts = parse_any_timestamp(pub)
-            uid = hashlib.md5((link or full_txt).encode("utf-8")).hexdigest()[:14]
+            uid = hashlib.md5((link or title).encode("utf-8")).hexdigest()[:14]
             cat, _ = classify_text(full_txt, fallback=src.get("category", "all"))
+            is_scoop = src["id"].startswith("scoop_")
             out.append({
                 "id": f"rss_{src['id']}_{uid}",
                 "sourceId": src["id"],
                 "handle": src["handle"],
                 "authorName": src["name"],
                 "tier": src.get("tier", "T1"),
-                "channel": "Live Wire",
+                "channel": "Scoop Wire" if is_scoop else "Live Wire",
                 "createdTs": ts,
                 "createdIso": ts_to_cn_iso(ts),
                 "text": full_txt[:520],
                 "url": link or src["target"],
                 "category": cat,
-                "isBreaking": bool(BREAKING_RE.search(full_txt)) or "financialjuice" in src["target"].lower(),
+                "isBreaking": bool(BREAKING_RE.search(full_txt)) or is_scoop or "financialjuice" in src["target"].lower(),
                 "tickers": extract_tickers(full_txt),
             })
         return out
 
-    # Atom <entry> (e.g., The Verge)
+    # Atom <entry> (e.g., The Information, The Verge)
     ns = "{http://www.w3.org/2005/Atom}"
     entries = root.findall(f".//{ns}entry")
-    for entry in entries[:15]:
+    for entry in entries[:18]:
         title = clean_html_text(entry.findtext(f"{ns}title") or "")
         pub = entry.findtext(f"{ns}published") or entry.findtext(f"{ns}updated") or ""
         link_el = entry.find(f"{ns}link")
         link = link_el.attrib.get("href", "") if link_el is not None else ""
-        if not title or not is_market_relevant(title, specialist=False):
+        author_el = entry.find(f"{ns}author/{ns}name")
+        author_name = clean_html_text(author_el.text or "") if author_el is not None and author_el.text else ""
+        raw_sum = clean_html_text(entry.findtext(f"{ns}summary") or entry.findtext(f"{ns}content") or "")
+        raw_sum = re.sub(r"^Greetings!\s*", "", raw_sum, flags=re.I).strip()
+        is_scoop = src["id"].startswith("scoop_")
+        full_txt = title
+        if is_scoop and raw_sum and raw_sum.lower() not in title.lower():
+            snippet = raw_sum[:190].rsplit(" ", 1)[0]
+            full_txt = f"{title} — {snippet}"
+        if is_scoop and author_name:
+            full_txt = f"{full_txt} (记者: {author_name})"
+        if not title or not is_market_relevant(full_txt, specialist=bool(src.get("specialist"))):
             continue
         ts = parse_any_timestamp(pub)
         uid = hashlib.md5((link or title).encode("utf-8")).hexdigest()[:14]
-        cat, _ = classify_text(title, fallback=src.get("category", "tech_ai"))
+        cat, _ = classify_text(full_txt, fallback=src.get("category", "tech_ai"))
         out.append({
             "id": f"atom_{src['id']}_{uid}",
             "sourceId": src["id"],
             "handle": src["handle"],
             "authorName": src["name"],
             "tier": src.get("tier", "T2"),
-            "channel": "Tech Wire",
+            "channel": "Scoop Wire" if is_scoop else "Tech Wire",
             "createdTs": ts,
             "createdIso": ts_to_cn_iso(ts),
-            "text": title[:520],
+            "text": full_txt[:520],
             "url": link or src["target"],
             "category": cat,
-            "isBreaking": bool(BREAKING_RE.search(title)),
-            "tickers": extract_tickers(title),
+            "isBreaking": bool(BREAKING_RE.search(full_txt)) or is_scoop,
+            "tickers": extract_tickers(full_txt),
         })
     return out
 

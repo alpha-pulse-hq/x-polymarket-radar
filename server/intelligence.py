@@ -17,6 +17,14 @@ CATEGORY_META = {
 }
 
 HANDLE_ZH = {
+    "@WSJTech": "华尔街日报科技首发",
+    "@theinformation": "The Information内幕",
+    "@BBGTech": "彭博科技专线",
+    "@BBGMarkets": "彭博市场专线",
+    "@FTTech": "金融时报科技专线",
+    "@AIExclusives": "AI巨头财务专线",
+    "@berber_jin1": "WSJ记者Berber Jin",
+    "@MeghanBobrowsky": "WSJ记者Bobrowsky",
     "@realDonaldTrump": "特朗普Truth原帖",
     "@TechTitans": "科技领袖发声",
     "@FederalReserve": "美联储官方",

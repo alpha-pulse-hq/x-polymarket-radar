@@ -26,6 +26,14 @@ const BOOKMARK_TYPE_LABELS = {
 };
 
 const AUTHOR_ZH_MAP = {
+  '@WSJTech': '华尔街日报科技首发',
+  '@theinformation': 'The Information硅谷内幕',
+  '@BBGTech': '彭博科技专线',
+  '@BBGMarkets': '彭博全球市场专线',
+  '@FTTech': '英国金融时报科技专线',
+  '@AIExclusives': 'AI巨头独家专线',
+  '@berber_jin1': 'WSJ首席记者Berber Jin',
+  '@MeghanBobrowsky': 'WSJ记者Bobrowsky',
   '@realDonaldTrump': '特朗普Truth原帖',
   '@TechTitans': '科技领袖发声',
   '@FederalReserve': '美联储官方',

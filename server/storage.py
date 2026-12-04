@@ -39,6 +39,18 @@ DEFAULT_SOURCES = [
         "enabled": True,
     },
     {
+        "id": "wire_ai_exclusives",
+        "handle": "@AIExclusives",
+        "name": "AI巨头独家财务与突破快讯",
+        "tier": "T1",
+        "kind": "gnews_rss",
+        "target": "https://news.google.com/rss/search?q=when:24h+(%22OpenAI%22+OR+%22Anthropic%22+OR+%22xAI%22+OR+%22DeepMind%22+OR+%22SpaceX%22)+AND+(revenue+OR+ARR+OR+outlook+OR+targets+OR+valuation+OR+IPO+OR+Exclusive)&hl=en-US&gl=US&ceid=US:en",
+        "xHandle": "AIExclusives",
+        "category": "tech_ai",
+        "specialist": True,
+        "enabled": True,
+    },
+    {
         "id": "vip_fed_speeches",
         "handle": "@FederalReserve",
         "name": "美联储官员讲话与官方声明",

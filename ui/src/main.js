@@ -424,16 +424,25 @@ function renderIntradayHtml() {
         <span style="font-weight:500;color:var(--muted);font-size:11px;">优先展示「X突发快讯 × Polymarket真金白银赔率跳动」交叉验证信号</span>
       </div>
       <div class="xp-alert-grid">
-        ${alerts.slice(0, 6).map(a => `
-          <div class="xp-alert-item ${a.kind === 'resonance' ? 'resonance' : ''}" data-alert-mkt="${esc(a.marketId || '')}" data-ext-url="${a.marketId ? '' : esc(a.url)}">
+        ${alerts.slice(0, 6).map(a => {
+          const mUrl = a.marketUrl || (a.kind !== 'breaking_x' ? a.url : '');
+          const pUrl = a.postUrl || (a.kind === 'breaking_x' ? a.url : '');
+          return `
+          <div class="xp-alert-item ${a.kind === 'resonance' ? 'resonance' : ''}">
             <div class="xp-alert-top">
               <span class="xp-badge ${a.kind === 'resonance' ? 'tech' : 'warn'}">${esc(a.badge)}</span>
               <span style="font-size:11px;color:var(--muted);">${fmtTime(a.timeIso)}</span>
             </div>
-            <div style="font-weight:700;font-size:12.3px;margin-bottom:2px;">${esc(a.title)}</div>
-            <div style="font-size:11.5px;color:var(--muted);line-height:1.38;">${esc(a.detail)}</div>
+            <div class="${mUrl ? 'xp-inline-link' : ''}" ${mUrl ? `data-ext-url="${esc(mUrl)}" title="点击直达 Polymarket 原盘口"` : ''} style="font-weight:700;font-size:12.3px;margin-bottom:3px;">${esc(a.title)}</div>
+            <div class="${pUrl ? 'xp-inline-link' : ''}" ${pUrl ? `data-ext-url="${esc(pUrl)}" title="点击查看推文/报道原文"` : ''} style="font-size:11.5px;color:var(--muted);line-height:1.4;">${esc(a.detail)}</div>
+            <div class="xp-alert-links">
+              ${mUrl ? `<button class="xp-btn ghost" data-ext-url="${esc(mUrl)}">↗ 看盘口</button>` : ''}
+              ${pUrl ? `<button class="xp-btn ghost" data-ext-url="${esc(pUrl)}">↗ 看推文/报道</button>` : ''}
+              ${a.marketId ? `<button class="xp-btn ghost" data-alert-mkt="${esc(a.marketId)}">🔍 页内联动</button>` : ''}
+            </div>
           </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     </section>
   ` : '';
@@ -624,27 +633,45 @@ function renderReviewHtml() {
         </div>
       </div>
 
-      <!-- Layer 1: 5-Domain Executive Pulse -->
+      <!-- Layer 1: 5-Domain Scrollable Digest Cards -->
       <div class="xp-pulse-grid">
         ${cards.map(dc => {
           const badgeCls = dc.pulse === '剧烈博弈' ? 'dn' : (dc.pulse === '异动升温' ? 'warn' : 'neutral');
+          const mList = dc.markets || (dc.topMarket ? [dc.topMarket] : []);
+          const nList = dc.news || [];
           return `
             <div class="xp-pulse-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span style="font-weight:800;font-size:13px;">${esc(dc.label)}</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-shrink:0;">
+                <span style="font-weight:800;font-size:13.5px;">${esc(dc.label)}</span>
                 <span class="xp-badge ${badgeCls}">${esc(dc.pulse)}</span>
               </div>
-              <div style="font-size:11px;color:var(--muted);">活跃盘口 ${dc.marketCount} · 近窗快讯簇 ${dc.postCount}</div>
-              ${dc.topMarket ? `
-                <div style="padding:6px 8px;border-radius:7px;background:var(--elevated);font-size:11.8px;">
-                  <div style="font-weight:600;margin-bottom:2px;">🎯 ${esc(dc.topMarket.question)}</div>
-                  <div style="display:flex;justify-content:space-between;">
-                    <span>当前 <b>${dc.topMarket.prob}%</b></span>
-                    <span class="${dc.topMarket.chg24h >= 0 ? 'xp-up' : 'xp-dn'}">24h ${fmtDelta(dc.topMarket.chg24h)}</span>
+              <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;flex-shrink:0;">
+                <span>盘口 ${dc.marketCount} · 快讯簇 ${dc.postCount}</span>
+                <span>↕ 卡片内可滚动</span>
+              </div>
+              <div class="xp-pulse-scroll">
+                <div class="xp-pulse-sec-title"><span>🎯 重点盘口 (${mList.length})</span></div>
+                ${mList.length ? mList.map(m => `
+                  <div class="xp-pulse-mkt">
+                    <div class="xp-inline-link" data-ext-url="${esc(m.url)}" style="font-weight:600;line-height:1.36;">${renderBiText(m.question, m.questionEn)}</div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;">
+                      <span>现报 <b>${m.prob}%</b> <span class="${(m.chg24h || 0) >= 0 ? 'xp-up' : 'xp-dn'}">(24h ${fmtDelta(m.chg24h)})</span></span>
+                      <button class="xp-btn ghost" data-ext-url="${esc(m.url)}">↗ 盘口</button>
+                    </div>
                   </div>
-                </div>
-              ` : ''}
-              <div style="font-size:11.5px;color:var(--muted);line-height:1.42;">📡 ${esc(dc.topHeadline)}</div>
+                `).join('') : `<div style="font-size:11.5px;color:var(--muted);padding:4px 0;">暂无活跃盘口</div>`}
+
+                <div class="xp-pulse-sec-title" style="margin-top:4px;"><span>📡 重要新闻与推文 (${nList.length})</span></div>
+                ${nList.length ? nList.map(n => `
+                  <div class="xp-pulse-news">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:10.8px;color:var(--muted);">
+                      <span><b>${esc(n.source)}</b> · ${fmtTime(n.timeIso)}${n.resonanceCount > 1 ? ` · ×${n.resonanceCount}源` : ''}</span>
+                      <button class="xp-btn ghost" data-ext-url="${esc(n.url)}">↗ 原链</button>
+                    </div>
+                    <div class="xp-inline-link" data-ext-url="${esc(n.url)}">${renderBiText(n.text, n.textEn)}</div>
+                  </div>
+                `).join('') : `<div style="font-size:11.5px;color:var(--muted);padding:4px 0;">${esc(dc.topHeadline || '暂无快讯')}</div>`}
+              </div>
             </div>
           `;
         }).join('')}
@@ -657,11 +684,17 @@ function renderReviewHtml() {
           <div>
             ${(movers.risers || []).length ? movers.risers.map(m => `
               <div class="xp-mover-item">
-                <div style="display:flex;justify-content:space-between;gap:8px;">
-                  <span style="font-weight:600;font-size:12.3px;">[${esc(m.categoryLabel)}] ${esc(m.question)}</span>
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                  <span class="xp-inline-link" data-ext-url="${esc(m.url)}" style="font-weight:600;font-size:12.3px;">[${esc(m.categoryLabel)}] ${renderBiText(m.question, m.questionEn)} ↗</span>
                   <span class="xp-badge up">${m.prob}% (${fmtDelta(m.chg24h)})</span>
                 </div>
-                <div style="font-size:11.2px;color:var(--muted);">归因线索: ${esc(m.attribution)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.2px;color:var(--muted);">
+                  <span class="${m.attributionUrl ? 'xp-inline-link' : ''}" ${m.attributionUrl ? `data-ext-url="${esc(m.attributionUrl)}"` : ''}>归因线索: ${esc(m.attribution)}</span>
+                  <div style="display:flex;gap:4px;flex-shrink:0;">
+                    <button class="xp-btn ghost" data-ext-url="${esc(m.url)}">↗ 盘口</button>
+                    ${m.attributionUrl ? `<button class="xp-btn ghost" data-ext-url="${esc(m.attributionUrl)}">↗ 新闻</button>` : ''}
+                  </div>
+                </div>
               </div>
             `).join('') : `<div style="padding:14px;color:var(--muted);">暂无显著上行合约</div>`}
           </div>
@@ -672,11 +705,17 @@ function renderReviewHtml() {
           <div>
             ${(movers.fallers || []).length ? movers.fallers.map(m => `
               <div class="xp-mover-item">
-                <div style="display:flex;justify-content:space-between;gap:8px;">
-                  <span style="font-weight:600;font-size:12.3px;">[${esc(m.categoryLabel)}] ${esc(m.question)}</span>
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                  <span class="xp-inline-link" data-ext-url="${esc(m.url)}" style="font-weight:600;font-size:12.3px;">[${esc(m.categoryLabel)}] ${renderBiText(m.question, m.questionEn)} ↗</span>
                   <span class="xp-badge dn">${m.prob}% (${fmtDelta(m.chg24h)})</span>
                 </div>
-                <div style="font-size:11.2px;color:var(--muted);">归因线索: ${esc(m.attribution)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.2px;color:var(--muted);">
+                  <span class="${m.attributionUrl ? 'xp-inline-link' : ''}" ${m.attributionUrl ? `data-ext-url="${esc(m.attributionUrl)}"` : ''}>归因线索: ${esc(m.attribution)}</span>
+                  <div style="display:flex;gap:4px;flex-shrink:0;">
+                    <button class="xp-btn ghost" data-ext-url="${esc(m.url)}">↗ 盘口</button>
+                    ${m.attributionUrl ? `<button class="xp-btn ghost" data-ext-url="${esc(m.attributionUrl)}">↗ 新闻</button>` : ''}
+                  </div>
+                </div>
               </div>
             `).join('') : `<div style="padding:14px;color:var(--muted);">暂无显著回落合约</div>`}
           </div>
@@ -687,11 +726,18 @@ function renderReviewHtml() {
           <div>
             ${(movers.whipsaws || []).length ? movers.whipsaws.map(m => `
               <div class="xp-mover-item">
-                <div style="display:flex;justify-content:space-between;gap:8px;">
-                  <span style="font-weight:600;font-size:12.3px;">[${esc(m.categoryLabel)}] ${esc(m.question)}</span>
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                  <span class="xp-inline-link" data-ext-url="${esc(m.url)}" style="font-weight:600;font-size:12.3px;">[${esc(m.categoryLabel)}] ${renderBiText(m.question, m.questionEn)} ↗</span>
                   <span class="xp-badge warn">振幅 ${m.range24h.toFixed(1)}%</span>
                 </div>
-                <div style="font-size:11.2px;color:var(--muted);">区间 ${m.low24h}% ↔ ${m.high24h}% → 现报 <b>${m.prob}%</b> ｜ 量 ${fmtUsd(m.vol24h)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.2px;color:var(--muted);">
+                  <span>区间 ${m.low24h}% ↔ ${m.high24h}% → 现报 <b>${m.prob}%</b> ｜ 量 ${fmtUsd(m.vol24h)}</span>
+                  <div style="display:flex;gap:4px;flex-shrink:0;">
+                    <button class="xp-btn ghost" data-ext-url="${esc(m.url)}">↗ 盘口</button>
+                    ${m.attributionUrl ? `<button class="xp-btn ghost" data-ext-url="${esc(m.attributionUrl)}">↗ 新闻</button>` : ''}
+                  </div>
+                </div>
+                ${m.attribution ? `<div class="${m.attributionUrl ? 'xp-inline-link' : ''}" ${m.attributionUrl ? `data-ext-url="${esc(m.attributionUrl)}"` : ''} style="font-size:11.1px;color:var(--muted);">线索: ${esc(m.attribution)}</div>` : ''}
               </div>
             `).join('') : `<div style="padding:14px;color:var(--muted);">暂无大幅震荡合约</div>`}
           </div>
@@ -743,7 +789,7 @@ function renderReviewHtml() {
                     <span style="color:var(--muted);font-weight:600;">同事件关联子合约对照：</span>
                     ${st.siblingMarkets.map(sm => `
                       <div style="display:flex;justify-content:space-between;gap:8px;">
-                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">· ${esc(sm.question)}</span>
+                        <span class="xp-inline-link" data-ext-url="${esc(sm.url)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">· ${esc(sm.question)} ↗</span>
                         <span style="white-space:nowrap;font-weight:700;">${sm.prob}% <span class="${sm.chg24h >= 0 ? 'xp-up' : 'xp-dn'}">(${fmtDelta(sm.chg24h)})</span></span>
                       </div>
                     `).join('')}

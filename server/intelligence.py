@@ -309,10 +309,12 @@ def build_flash_alerts(
                 "severity": "high",
                 "category": c["category"],
                 "title": f"{lm['question']} → {lm['prob']}% ({lm['chg1h']:+.1f}% 1h / {lm['chg24h']:+.1f}% 24h)",
-                "detail": f"{zh_src(c['handle'])}{' 等' + str(c['resonanceCount']) + '源' if c['resonanceCount'] > 1 else ''}：{c['text'][:110]}",
+                "detail": f"{zh_src(c['handle'])}{' 等' + str(c['resonanceCount']) + '源' if c['resonanceCount'] > 1 else ''}：{c['text'][:115]}",
                 "timeIso": c["latestIso"],
                 "marketId": lm["id"],
                 "url": lm["url"],
+                "marketUrl": lm["url"],
+                "postUrl": c["url"],
             })
 
     # 2. Pure Polymarket sharp odds moves / intraday whipsaws
@@ -332,6 +334,8 @@ def build_flash_alerts(
                 "timeIso": datetime.now(TZ_CN).isoformat(timespec="seconds"),
                 "marketId": m["id"],
                 "url": m["url"],
+                "marketUrl": m["url"],
+                "postUrl": "",
             })
 
     # 3. Multi-source or T0/Breaking X alerts within last 3 hours
@@ -349,6 +353,8 @@ def build_flash_alerts(
                 "timeIso": c["latestIso"],
                 "postId": c["id"],
                 "url": c["url"],
+                "marketUrl": (c.get("linkedMarket") or {}).get("url", ""),
+                "postUrl": c["url"],
             })
 
     # Sort high severity first, cap at 8 crisp items
@@ -388,13 +394,34 @@ def build_review_digest(
     recent_clusters = [c for c in clusters if c["latestTs"] >= cutoff] or clusters[:60]
     anchor_by_id = {a["id"]: a for a in anchors}
 
-    # 1. Domain Pulse Cards across all 5 pillars
+    # 1. Domain Pulse Cards across all 5 pillars (with full scrollable top markets & key news + URLs)
     domain_cards: list[dict[str, Any]] = []
     for cat_key, meta in CATEGORY_META.items():
-        cat_mkts = [m for m in markets if m["category"] == cat_key]
+        # Include primary category OR cross-tagged markets (e.g. Big Tech market cap / S&P / Tesla also appear in us_stocks)
+        cat_mkts = [
+            m for m in markets
+            if m["category"] == cat_key or (cat_key == "us_stocks" and "us_stocks" in (m.get("categories") or []))
+        ]
+        cat_mkts_sorted = sorted(
+            cat_mkts,
+            key=lambda m: (abs(m["chg24h"]) + abs(m["chg1h"]) * 2.2 + m.get("range24h", 0) * 0.3, m["vol24h"]),
+            reverse=True,
+        )
         cat_posts = [c for c in recent_clusters if c["category"] == cat_key]
-        top_mover = max(cat_mkts, key=lambda m: abs(m["chg24h"]) + abs(m["chg1h"]) * 2.0 + m.get("range24h", 0) * 0.3, default=None)
-        top_post = cat_posts[0] if cat_posts else None
+        # Rank important news: multi-source resonance, T0/breaking, linked market, and recency
+        cat_posts_ranked = sorted(
+            cat_posts,
+            key=lambda c: (
+                1 if c.get("linkedMarket") else 0,
+                min(c.get("resonanceCount", 1), 4),
+                1 if c.get("tier") == "T0" or c.get("isBreaking") else 0,
+                c.get("latestTs", 0),
+            ),
+            reverse=True,
+        )
+
+        top_mover = cat_mkts_sorted[0] if cat_mkts_sorted else None
+        top_post = cat_posts_ranked[0] if cat_posts_ranked else None
         anc = anchor_by_id.get(meta["anchor"])
         max_delta = max((abs(m["chg24h"]) for m in cat_mkts), default=0.0)
         pulse = "剧烈博弈" if max_delta >= 7.0 else ("异动升温" if (max_delta >= 2.5 or len(cat_posts) >= 8) else "平稳跟踪")
@@ -406,23 +433,52 @@ def build_review_digest(
             "marketCount": len(cat_mkts),
             "postCount": len(cat_posts),
             "topMarket": {
+                "id": top_mover["id"],
                 "question": top_mover["question"],
                 "prob": top_mover["prob"],
                 "chg24h": top_mover["chg24h"],
                 "chg1h": top_mover["chg1h"],
                 "url": top_mover["url"],
             } if top_mover else None,
+            "markets": [
+                {
+                    "id": m["id"],
+                    "question": m["question"],
+                    "questionEn": m.get("questionEn", m["question"]),
+                    "prob": m["prob"],
+                    "chg1h": m["chg1h"],
+                    "chg24h": m["chg24h"],
+                    "vol24h": m["vol24h"],
+                    "url": m["url"],
+                }
+                for m in cat_mkts_sorted[:6]
+            ],
+            "news": [
+                {
+                    "id": c["id"],
+                    "source": zh_src(c["handle"]),
+                    "handle": c["handle"],
+                    "tier": c.get("tier", "T1"),
+                    "resonanceCount": c.get("resonanceCount", 1),
+                    "timeIso": c["latestIso"],
+                    "text": c["text"][:135],
+                    "textEn": (c.get("textEn") or "")[:160],
+                    "url": c["url"],
+                }
+                for c in cat_posts_ranked[:10]
+            ],
             "topHeadline": f"{zh_src(top_post['handle'])}：{top_post['text'][:90]}" if top_post else "暂无近期关键快讯",
             "anchor": {
                 "name": anc["name"],
                 "price": anc["price"],
                 "changePct": anc["changePct"],
                 "changeBp": anc["changeBp"],
+                "url": anc.get("url", ""),
             } if anc else None,
         })
 
     # 2. Biggest Movers & Intraday Whipsaws Leaderboard
-    def find_attribution(m: dict[str, Any]) -> str:
+    def find_attribution(m: dict[str, Any]) -> tuple[str, str]:
         mt = tokenize(_mkt_raw_text(m))
         best_c = None
         best_s = 0.0
@@ -433,17 +489,19 @@ def build_review_digest(
                 best_s = s
                 best_c = c
         if best_c and best_s >= 1.8:
-            return f"{zh_src(best_c['handle'])}：{best_c['text'][:95]}"
-        return f"盘口资金驱动 · 24h成交 ${m['vol24h']:,.0f}"
+            return f"{zh_src(best_c['handle'])}：{best_c['text'][:95]}", best_c.get("url", "")
+        return f"盘口资金驱动 · 24h成交 ${m['vol24h']:,.0f}", ""
 
     sorted_up = sorted([m for m in markets if m["chg24h"] > 0.05], key=lambda x: (x["chg24h"], x["vol24h"]), reverse=True)[:5]
     sorted_dn = sorted([m for m in markets if m["chg24h"] < -0.05], key=lambda x: (x["chg24h"], -x["vol24h"]))[:5]
     sorted_whip = sorted([m for m in markets if m.get("range24h", 0) >= 1.5], key=lambda x: (x.get("range24h", 0), x["vol24h"]), reverse=True)[:5]
 
     def pack_mover(m: dict[str, Any]) -> dict[str, Any]:
+        attr_txt, attr_url = find_attribution(m)
         return {
             "id": m["id"],
             "question": m["question"],
+            "questionEn": m.get("questionEn", m["question"]),
             "category": m["category"],
             "categoryLabel": CATEGORY_META.get(m["category"], CATEGORY_META["us_stocks"])["short"],
             "prob": m["prob"],
@@ -454,7 +512,8 @@ def build_review_digest(
             "range24h": m.get("range24h", 0.0),
             "vol24h": m["vol24h"],
             "url": m["url"],
-            "attribution": find_attribution(m),
+            "attribution": attr_txt,
+            "attributionUrl": attr_url,
         }
 
     movers = {

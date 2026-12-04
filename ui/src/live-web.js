@@ -279,14 +279,25 @@ export async function enrichWithBrowserLive(baseData) {
     mergedClusters = [...validZhPosts, ...mergedClusters];
   }
 
-  // Sync primaryMarket prob inside review storylines too
+  // Sync primaryMarket prob inside review storylines, domainCards, and movers
   const mktMap = new Map(mkts.map(m => [String(m.id), m]));
   const nextReview = baseData.review ? { ...baseData.review } : null;
-  if (nextReview && Array.isArray(nextReview.storylines)) {
-    nextReview.storylines = nextReview.storylines.map(st => {
-      const updatedPm = st.primaryMarket?.id ? mktMap.get(String(st.primaryMarket.id)) : null;
-      return updatedPm ? { ...st, primaryMarket: updatedPm } : st;
-    });
+  if (nextReview) {
+    if (Array.isArray(nextReview.storylines)) {
+      nextReview.storylines = nextReview.storylines.map(st => {
+        const updatedPm = st.primaryMarket?.id ? mktMap.get(String(st.primaryMarket.id)) : null;
+        return updatedPm ? { ...st, primaryMarket: updatedPm } : st;
+      });
+    }
+    if (Array.isArray(nextReview.domainCards)) {
+      nextReview.domainCards = nextReview.domainCards.map(dc => ({
+        ...dc,
+        markets: (dc.markets || []).map(dm => {
+          const u = mktMap.get(String(dm.id));
+          return u ? { ...dm, prob: u.prob, chg1h: u.chg1h, chg24h: u.chg24h } : dm;
+        }),
+      }));
+    }
   }
 
   return {

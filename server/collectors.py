@@ -28,8 +28,10 @@ POLYMARKET_TAG_QUERIES = [
     ("tech", "tech_ai", 25),
     ("big-tech", "tech_ai", 25),
     ("science", "tech_ai", 15),
-    ("finance", "us_stocks", 28),
-    ("business", "us_stocks", 22),
+    ("finance", "us_stocks", 30),
+    ("stocks", "us_stocks", 25),
+    ("ipo", "us_stocks", 20),
+    ("business", "us_stocks", 24),
     ("politics", "us_policy", 25),
 ]
 

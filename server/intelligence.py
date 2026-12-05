@@ -618,7 +618,7 @@ def build_top_2h_catalysts(clusters: list[dict[str, Any]], max_items: int = 6) -
     extended_6h: list[tuple[float, dict[str, Any]]] = []
 
     for c in clusters:
-        if not c.get("isBuySide") or is_self_referential_polymarket(c):
+        if not c.get("isBuySide") or c.get("catalystTag") == "📌 市场动态" or is_self_referential_polymarket(c):
             continue
         age = max(0, now_ts - int(c.get("latestTs") or 0))
         base = float(c.get("catalystScore") or 0)
@@ -641,7 +641,7 @@ def build_top_2h_catalysts(clusters: list[dict[str, Any]], max_items: int = 6) -
             return False
         tks = cand.get("tickers") or []
         lead_tk = tks[0] if tks else ""
-        if lead_tk and ticker_counts.get(lead_tk, 0) >= 2:
+        if lead_tk and ticker_counts.get(lead_tk, 0) >= 1:
             return False
         if lm_id:
             used_mkts.add(lm_id)

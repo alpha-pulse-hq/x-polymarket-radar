@@ -411,6 +411,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "reviewHours": 24,
     "twitterApiIoKey": "",
     "xBearerToken": "",
+    "pushplusToken": "",
+    "pushplusTopic": "",
     "customKeywords": ["Fed", "NVDA", "OpenAI", "Anthropic", "tariff", "Iran", "ceasefire", "B200", "Treasury"],
     "sources": DEFAULT_SOURCES,
 }
@@ -494,6 +496,14 @@ class RadarStore:
                     zh_text TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS sent_notifications (
+                    dedup_key TEXT PRIMARY KEY,
+                    level TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    last_prob REAL,
+                    sent_ts INTEGER NOT NULL
+                );
                 """
             )
 
@@ -535,6 +545,8 @@ class RadarStore:
             "reviewHours": c.get("reviewHours", 24),
             "hasTwitterApiIoKey": bool(str(c.get("twitterApiIoKey", "")).strip()),
             "hasXBearerToken": bool(str(c.get("xBearerToken", "")).strip()),
+            "hasPushplusToken": bool(str(c.get("pushplusToken", "")).strip()),
+            "pushplusTopic": str(c.get("pushplusTopic", "")).strip(),
             "customKeywords": c.get("customKeywords", []),
             "sources": c.get("sources", []),
         }
@@ -555,6 +567,12 @@ class RadarStore:
             val = str(patch["xBearerToken"]).strip()
             if val != "__KEEP__":
                 cfg["xBearerToken"] = val
+        if "pushplusToken" in patch and patch["pushplusToken"] is not None:
+            val = str(patch["pushplusToken"]).strip()
+            if val != "__KEEP__":
+                cfg["pushplusToken"] = val
+        if "pushplusTopic" in patch and patch["pushplusTopic"] is not None:
+            cfg["pushplusTopic"] = str(patch["pushplusTopic"]).strip()
         if isinstance(patch.get("customKeywords"), list):
             cfg["customKeywords"] = [str(x).strip() for x in patch["customKeywords"] if str(x).strip()]
         if isinstance(patch.get("sources"), list):
@@ -788,6 +806,36 @@ class RadarStore:
             conn.executemany(
                 "INSERT OR REPLACE INTO translations (src_hash, src_text, zh_text, updated_at) VALUES (?, ?, ?, ?)",
                 [(h, src, zh, now_ts) for h, src, zh in items],
+            )
+
+    def was_recently_notified(
+        self,
+        dedup_key: str,
+        cooldown_sec: int = 14400,
+        current_prob: float | None = None,
+    ) -> bool:
+        now_ts = int(time.time())
+        with DB_LOCK, self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_prob, sent_ts FROM sent_notifications WHERE dedup_key = ?",
+                (dedup_key,),
+            ).fetchone()
+        if not row:
+            return False
+        age = now_ts - int(row["sent_ts"])
+        if age >= cooldown_sec:
+            return False
+        # Allow re-alert inside cooldown ONLY if odds moved another >= 10% since last alert!
+        if current_prob is not None and row["last_prob"] is not None:
+            if abs(float(current_prob) - float(row["last_prob"])) >= 10.0:
+                return False
+        return True
+
+    def record_notification(self, dedup_key: str, level: str, title: str, prob: float | None = None) -> None:
+        with DB_LOCK, self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO sent_notifications (dedup_key, level, title, last_prob, sent_ts) VALUES (?, ?, ?, ?, ?)",
+                (dedup_key, level, title[:180], prob, int(time.time())),
             )
 
     def load_cache(self) -> dict[str, Any] | None:

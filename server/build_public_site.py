@@ -11,7 +11,8 @@ SERVER_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SERVER_DIR.parent
 sys.path.insert(0, str(SERVER_DIR))
 
-from mcp_server import collect_and_build_state  # noqa: E402
+from mcp_server import collect_and_build_state, STORE  # noqa: E402
+from notifier import evaluate_and_notify  # noqa: E402
 
 
 PASSCODE_GATE_SNIPPET = """
@@ -60,6 +61,14 @@ PASSCODE_GATE_SNIPPET = """
 
 def build_site(out_dir: Path | None = None, refresh: bool = True) -> Path:
     raw_state = collect_and_build_state(force_refresh=refresh)
+
+    # Evaluate S/A-tier WeChat alerts & 07:30 morning briefing when secrets are present
+    try:
+        notify_res = evaluate_and_notify(raw_state, STORE)
+        if notify_res.get("enabled"):
+            print(f"[WeChat Notifier] sent={notify_res.get('sent')} types={notify_res.get('types')}")
+    except Exception as exc:
+        print(f"[WeChat Notifier] skipped: {type(exc).__name__}")
 
     # Strip any local-only / personal fields before publishing
     public_data = {

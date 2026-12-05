@@ -70,6 +70,71 @@ function fmtAuthor(handle, fallbackName = '') {
 const IS_PUBLIC_WEB = Boolean(typeof window !== 'undefined' && window.__PUBLIC_SITE_MODE__);
 const LOCAL_BK_KEY = 'xp_radar_bookmarks_v1';
 const LAST_VISIT_KEY = 'xp_radar_last_visit_v1';
+const SOUND_ALERT_KEY = 'xp_radar_sound_v1';
+
+function loadSoundPref() {
+  try {
+    return localStorage.getItem(SOUND_ALERT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+const seenAlertKeys = new Set();
+let baselineAlertsLoaded = false;
+
+function playAlertChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [880, 1174.66].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.13);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.13);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + idx * 0.13 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.13 + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.13);
+      osc.stop(now + idx * 0.13 + 0.25);
+    });
+  } catch {}
+}
+
+function checkAndTriggerBrowserAlerts(data) {
+  const alerts = data?.alerts || [];
+  const freshImportant = [];
+  for (const a of alerts) {
+    const k = `${a.kind}_${a.marketId || a.title}`;
+    if (!seenAlertKeys.has(k)) {
+      seenAlertKeys.add(k);
+      if (baselineAlertsLoaded && (a.kind === 'resonance' || a.kind === 'odds_spike')) {
+        freshImportant.push(a);
+      }
+    }
+  }
+  baselineAlertsLoaded = true;
+  if (!state.soundAlert || !freshImportant.length) return;
+
+  playAlertChime();
+  const top = freshImportant[0];
+  showToast(`🔔 新异动：${top.title}`);
+  try {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const n = new Notification(`⚡ ${top.badge} · X & Polymarket`, {
+        body: `${top.title}\n${(top.detail || '').slice(0, 90)}`,
+      });
+      n.onclick = () => {
+        window.focus();
+        if (top.marketUrl) openExternal(top.marketUrl);
+      };
+    }
+  } catch {}
+}
 
 function loadLastVisit() {
   try {
@@ -116,6 +181,7 @@ const state = {
   mode: 'intraday', // 'intraday' | 'vips' | 'review' | 'bookmarks'
   vipFilter: 'all', // 'all' | '特朗普' | '马斯克' | 'tech' | 'finance' | 'politics'
   onlySinceLast: false,
+  soundAlert: loadSoundPref(),
   langMode: 'zh', // 'zh' | 'bi'
   category: 'all',
   search: '',
@@ -276,6 +342,7 @@ async function refreshRadar(force = true, customHours = null) {
         state.data = liveMerged;
         state.archiveDate = 'live';
         state.archiveView = null;
+        checkAndTriggerBrowserAlerts(liveMerged);
       }
       if (force) {
         showToast(liveUpdated
@@ -305,6 +372,7 @@ async function refreshRadar(force = true, customHours = null) {
       state.data = res.structuredContent;
       state.archiveDate = 'live';
       state.archiveView = null;
+      checkAndTriggerBrowserAlerts(state.data);
     }
   } catch (e) {
     showToast(`刷新异常: ${e.message || e}`);
@@ -369,6 +437,7 @@ function renderTopbarHtml() {
         <span class="xp-dot ${state.busy ? 'busy' : ''}"></span>
         <span>${state.busy ? '正在同步盘口、快讯与中文翻译...' : `更新 ${fetchedStr} · 信源 ${okSources} 在线`}</span>
       </span>
+      <button id="xp-sound-btn" class="xp-btn" style="${state.soundAlert ? 'border-color:rgba(16,185,129,0.55);color:var(--up);' : ''}" title="开启后，盘中出现新共振或赔率跳变时自动播放提示音并弹出桌面通知">${state.soundAlert ? '🔔 异动音:开' : '🔕 异动音'}</button>
       <button id="xp-lang-btn" class="xp-btn" title="切换纯中文或中英双语对照">${state.langMode === 'bi' ? '译 中英双语' : '译 纯中文'}</button>
       <select id="xp-poll-sel" class="xp-select" title="自动轮询频率">
         <option value="0" ${state.pollSec === 0 ? 'selected' : ''}>手动刷新</option>
@@ -1096,6 +1165,24 @@ function renderSettingsModalHtml() {
           </label>
         </div>
 
+        <div style="padding:10px 12px;border-radius:9px;background:var(--elevated);display:flex;flex-direction:column;gap:8px;border:1px solid rgba(16,185,129,0.22);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="font-weight:700;font-size:12.5px;">💬 个人微信异动提醒（PushPlus 免装 App 直推微信）</div>
+            <button id="cfg-test-wx-btn" class="xp-btn" style="border-color:rgba(16,185,129,0.45);color:var(--up);">📨 保存并发送微信测试卡片</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);">微信扫码登录 <b>pushplus.plus</b> 复制 Token 填入下方，触发 S 级实锤共振、1h 聪明钱暴涨 ≥7% 或重磅人物发声时自动推送到微信（4小时同主题防刷屏冷却）。若需关机 24 小时云端推送，同步配入 GitHub Secret <code>PUSHPLUS_TOKEN</code> 即可。</div>
+          <div class="xp-form-grid">
+            <label class="xp-field">
+              <span>PushPlus Token ${cfg.hasPushplusToken ? '✅(已绑定)' : '(未配置)'}</span>
+              <input id="cfg-pp-token" class="xp-input" type="password" placeholder="${cfg.hasPushplusToken ? '已保存，留空保持不变' : '粘贴 32 位 PushPlus Token...'}" />
+            </label>
+            <label class="xp-field">
+              <span>一对多群组编码 Topic (可选，供好友扫码订阅)</span>
+              <input id="cfg-pp-topic" class="xp-input" type="text" value="${esc(cfg.pushplusTopic || '')}" placeholder="留空仅推自己；填群组号可推群友" />
+            </label>
+          </div>
+        </div>
+
         <div style="padding:10px 12px;border-radius:9px;background:var(--elevated);display:flex;flex-direction:column;gap:8px;">
           <div style="font-weight:700;font-size:12.5px;">🔑 可选：接入原生 X 直连 API Key（激活 @DeItaone / @elonmusk / @sama 等任意自定义 X 账号）</div>
           <div style="font-size:11.5px;color:var(--muted);">当前已默认启用免 Key 实时 X 镜像与硅谷/华尔街快讯源。若填入 TwitterAPI.io Key 或 X 官方 Bearer Token，将额外直连拉取全部原生 X 账号（仅加密保存在本地 config.json）。</div>
@@ -1176,6 +1263,23 @@ function bindTopbarEvents(root) {
       state.mode = btn.getAttribute('data-mode');
       renderAll();
     });
+  });
+
+  root.querySelector('#xp-sound-btn')?.addEventListener('click', async () => {
+    state.soundAlert = !state.soundAlert;
+    try { localStorage.setItem(SOUND_ALERT_KEY, state.soundAlert ? '1' : '0'); } catch {}
+    if (state.soundAlert) {
+      playAlertChime();
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          await Notification.requestPermission();
+        }
+      } catch {}
+      showToast('🔔 已开启盘中重大异动提示音与桌面通知');
+    } else {
+      showToast('🔕 已关闭盘中异动提示音');
+    }
+    renderTopbarOnly();
   });
 
   root.querySelector('#xp-lang-btn')?.addEventListener('click', () => {
@@ -1375,6 +1479,8 @@ function bindBodyEvents(root) {
     if (!mcpApp) return;
     const twVal = root.querySelector('#cfg-twapi-key')?.value?.trim() || '';
     const xbVal = root.querySelector('#cfg-xbearer-key')?.value?.trim() || '';
+    const ppVal = root.querySelector('#cfg-pp-token')?.value?.trim() || '';
+    const ppTop = root.querySelector('#cfg-pp-topic')?.value?.trim() || '';
     const patch = {
       minLiquidityUsd: Number(root.querySelector('#cfg-min-liq')?.value || 25000),
       minVol24hUsd: Number(root.querySelector('#cfg-min-vol')?.value || 10000),
@@ -1382,11 +1488,36 @@ function bindBodyEvents(root) {
       alertProb24hPct: Number(root.querySelector('#cfg-al-24h')?.value || 6.0),
       twitterApiIoKey: twVal ? twVal : '__KEEP__',
       xBearerToken: xbVal ? xbVal : '__KEEP__',
+      pushplusToken: ppVal ? ppVal : '__KEEP__',
+      pushplusTopic: ppTop,
     };
     await mcpApp.callServerTool({ name: 'app_update_config', arguments: { patch } });
     state.settingsOpen = false;
     showToast('✅ 配置已保存，正在重新同步数据...');
     refreshRadar(true);
+  });
+
+  root.querySelector('#cfg-test-wx-btn')?.addEventListener('click', async () => {
+    if (!mcpApp) return;
+    const ppVal = root.querySelector('#cfg-pp-token')?.value?.trim() || '';
+    const ppTop = root.querySelector('#cfg-pp-topic')?.value?.trim() || '';
+    showToast('📨 正在向个人微信发送测试卡片...');
+    try {
+      const res = await mcpApp.callServerTool({
+        name: 'app_test_wechat',
+        arguments: { token: ppVal, topic: ppTop },
+      });
+      const sc = res?.structuredContent;
+      if (sc?.config && state.data) state.data.config = sc.config;
+      if (sc?.ok) {
+        showToast('✅ 已推送！请查看微信「pushplus推送加」消息');
+        renderAll();
+      } else {
+        showToast(`⚠️ 推送未成功: ${sc?.error || '请检查 Token 是否正确'}`);
+      }
+    } catch (e) {
+      showToast(`推送失败: ${e.message || e}`);
+    }
   });
 
   root.querySelector('#add-src-btn')?.addEventListener('click', async () => {
@@ -1473,6 +1604,7 @@ async function boot() {
   if (IS_PUBLIC_WEB) {
     if (window.__INITIAL_RADAR_DATA__) {
       state.data = { ...window.__INITIAL_RADAR_DATA__, bookmarks: loadLocalBookmarks() };
+      checkAndTriggerBrowserAlerts(state.data);
     }
     renderAll();
     // Immediately check ./radar-data.json in case cloud cron updated more recently than HTML shell
@@ -1483,6 +1615,7 @@ async function boot() {
 
   if (window.__INITIAL_RADAR_DATA__) {
     state.data = { ...window.__INITIAL_RADAR_DATA__, bookmarks: loadLocalBookmarks() };
+    checkAndTriggerBrowserAlerts(state.data);
     if (window.__INITIAL_RADAR_MODE__) state.mode = window.__INITIAL_RADAR_MODE__;
     renderAll();
     return;

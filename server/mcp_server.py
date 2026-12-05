@@ -38,6 +38,7 @@ from intelligence import (  # noqa: E402
     CATEGORY_META,
 )
 from translator import localize_markets_and_posts  # noqa: E402
+from notifier import evaluate_and_notify, send_test_wechat_card  # noqa: E402
 
 WRITE_LOCK = threading.Lock()
 REFRESH_LOCK = threading.Lock()
@@ -126,6 +127,10 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         }
         STORE.save_cache(payload)
         LAST_FETCH_TS = time.time()
+        try:
+            evaluate_and_notify(payload, STORE, cfg=cfg)
+        except Exception:
+            pass
         return payload
 
 
@@ -245,6 +250,21 @@ TOOLS = [
             "ui": {"visibility": ["app"]},
         },
     },
+    {
+        "name": "app_test_wechat",
+        "title": "发送个人微信测试提醒卡片",
+        "description": "使用已配置的 PushPlus Token 向微信发送一条测试提醒卡片。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "token": {"type": "string"},
+                "topic": {"type": "string"},
+            },
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
 ]
 
 
@@ -304,6 +324,18 @@ def handle_call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return {
             "content": [{"type": "text", "text": f"archive {dt}"}],
             "structuredContent": {"archive": arch},
+        }
+    if name == "app_test_wechat":
+        tok = str(args.get("token") or "").strip()
+        top = str(args.get("topic") or "").strip()
+        if tok:
+            STORE.update_config({"pushplusToken": tok, "pushplusTopic": top})
+        cfg = STORE.load_config()
+        state = STORE.load_cache() or collect_and_build_state(force_refresh=False)
+        res = send_test_wechat_card(state, cfg=cfg)
+        return {
+            "content": [{"type": "text", "text": "wechat test"}],
+            "structuredContent": {**res, "config": STORE.public_config(cfg)},
         }
     return {
         "isError": True,

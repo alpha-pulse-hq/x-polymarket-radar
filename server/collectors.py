@@ -826,13 +826,12 @@ def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer
             txt = clean_html_text(str(t.get("text") or ""))
             if not txt:
                 continue
-            # Filter out casual/off-topic retweets (e.g. podcast/meme RTs) unless directly market-relevant
-            if txt.startswith("RT @") and not is_market_relevant(txt, specialist=False):
+            # Drop pure retweets ("RT @...") and 1-word emoji fluff (e.g. "𝕏") so native X feeds stay 100% original signal
+            if txt.lstrip().startswith("RT @"):
                 continue
-            if username in ("MeghanBobrowsky", "elonmusk", "sama") and not txt.startswith("RT @"):
-                # Keep original posts that have substance (>= 18 chars or market keyword)
-                if len(txt) < 18 and not is_market_relevant(txt, specialist=False):
-                    continue
+            stripped_no_url = re.sub(r"https?://\S+", "", txt).strip()
+            if len(stripped_no_url) < 12:
+                continue
             tid = str(t.get("id") or hashlib.md5(txt.encode("utf-8")).hexdigest()[:12])
             ts = parse_any_timestamp(t.get("createdAt"))
             cat, _ = classify_text(txt, fallback=src.get("category", "all"))

@@ -209,7 +209,7 @@ const state = {
   category: 'all',
   search: '',
   pmSort: 'anomaly', // 'anomaly' | 'chg1h' | 'chg24h' | 'vol24h'
-  xFilter: 'all', // 'all' | 'breaking' | 'resonance' | 'linked'
+  xFilter: 'buyside', // 'buyside' | 'all' | 'vips' | 'breaking' | 'resonance' | 'linked'
   selectedMarketId: '',
   expandedClusters: {},
   reviewHours: 24,
@@ -588,6 +588,51 @@ function renderIntradayHtml() {
     return `<div class="xp-panel" style="padding:36px;text-align:center;color:var(--muted);">正在并发拉取 Polymarket 实时盘口、X/科技金融电报流与跨市场行情...</div>`;
   }
 
+  // 0. Top 2-Hour Market-Moving Catalysts (Buy-Side Focus Strip)
+  const top2hObj = d.top2hCatalysts || { items: [], windowNote: '过去 2 小时实锤催化剂' };
+  const top2hItems = (top2hObj.items || []).filter(c => state.category === 'all' || c.category === state.category);
+  const top2hStrip = top2hItems.length ? `
+    <section class="xp-top2h-box">
+      <div class="xp-top2h-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-weight:800;font-size:13.2px;color:#fbbf24;">🔥 过去 2 小时最重要消息 (${top2hItems.length})</span>
+          <span class="xp-badge warn">${esc(top2hObj.windowNote || '买方核心催化剂')}</span>
+        </div>
+        <span style="font-size:11px;color:var(--muted);">按「一手信源 × 定价因子权重 × 多源共振 × 盘口联动」综合筛选真正能动股价/赔率的硬核信息</span>
+      </div>
+      <div class="xp-top2h-grid">
+        ${top2hItems.map(c => {
+          const lm = c.linkedMarket;
+          return `
+            <div class="xp-top2h-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span class="xp-badge ${c.catalystScore >= 70 ? 'dn' : 'tech'}">${esc(c.catalystTag || '📌 核心催化')}</span>
+                  ${c.resonanceCount > 1 ? `<span class="xp-badge warn">×${c.resonanceCount}源共振</span>` : ''}
+                  <span style="font-size:11.5px;font-weight:700;">${esc(fmtAuthor(c.handle, c.authorName))}</span>
+                </div>
+                <span style="font-size:11px;color:${c.within2h ? '#34d399' : 'var(--muted)'};font-weight:600;">${fmtAgo(c.latestTs)} (${fmtTime(c.latestIso)})</span>
+              </div>
+              <div class="xp-inline-link" data-ext-url="${esc(c.url)}" title="点击查看一手推文/报道原文" style="font-size:12.5px;line-height:1.45;font-weight:600;">
+                ${renderBiText(c.text, c.textEn)}
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:3px;">
+                <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                  ${(c.tickers || []).slice(0, 4).map(tk => `<span class="xp-badge neutral">$${esc(tk)}</span>`).join('')}
+                  ${lm ? `<span class="xp-inline-link" data-ext-url="${esc(lm.url)}" style="font-size:11px;color:var(--muted);">🎯 盘口 ${lm.prob}% <b class="${lm.chg1h >= 0 ? 'xp-up' : 'xp-dn'}">(${fmtDelta(lm.chg1h)} 1h)</b> ↗</span>` : ''}
+                </div>
+                <div style="display:flex;gap:5px;align-items:center;">
+                  ${lm ? `<button class="xp-btn ghost" data-ext-url="${esc(lm.url)}">↗ 盘口</button>` : ''}
+                  <button class="xp-btn ghost" data-ext-url="${esc(c.url)}">↗ 原文</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </section>
+  ` : '';
+
   // 1. Alerts filtered by category
   const alerts = (d.alerts || []).filter(a => state.category === 'all' || a.category === state.category);
   const alertStrip = alerts.length ? `
@@ -640,7 +685,8 @@ function renderIntradayHtml() {
   if (state.onlySinceLast && prevVisit) {
     clusters = clusters.filter(c => Number(c.latestTs || 0) > Number(prevVisit.ts || 0));
   }
-  if (state.xFilter === 'vips') clusters = clusters.filter(c => c.vips && c.vips.length > 0);
+  if (state.xFilter === 'buyside') clusters = clusters.filter(c => c.isBuySide !== false);
+  else if (state.xFilter === 'vips') clusters = clusters.filter(c => c.vips && c.vips.length > 0);
   else if (state.xFilter === 'breaking') clusters = clusters.filter(c => c.isBreaking || c.tier === 'T0');
   else if (state.xFilter === 'resonance') clusters = clusters.filter(c => c.resonanceCount >= 2);
   else if (state.xFilter === 'linked') clusters = clusters.filter(c => c.linkedMarket);
@@ -658,6 +704,7 @@ function renderIntradayHtml() {
   }
 
   return `
+    ${top2hStrip}
     ${alertStrip}
     <div class="xp-intraday-grid">
       <!-- Left: Polymarket Odds Matrix -->
@@ -733,11 +780,12 @@ function renderIntradayHtml() {
             <span class="xp-badge neutral">${clusters.length} 条事件簇</span>
           </div>
           <select id="xp-x-filter" class="xp-select">
-            <option value="all" ${state.xFilter === 'all' ? 'selected' : ''}>全部去重快讯</option>
+            <option value="buyside" ${state.xFilter === 'buyside' ? 'selected' : ''}>🎯 买方硬核精选 (过滤软文)</option>
             <option value="vips" ${state.xFilter === 'vips' ? 'selected' : ''}>🎙️ 仅看重要人物言论</option>
             <option value="breaking" ${state.xFilter === 'breaking' ? 'selected' : ''}>仅看 T0 / 突发快讯</option>
             <option value="resonance" ${state.xFilter === 'resonance' ? 'selected' : ''}>仅看多源共振 (≥2源)</option>
             <option value="linked" ${state.xFilter === 'linked' ? 'selected' : ''}>仅看已绑定盘口信号</option>
+            <option value="all" ${state.xFilter === 'all' ? 'selected' : ''}>全部去重动态</option>
           </select>
         </div>
         <div class="xp-panel-list">
@@ -751,7 +799,8 @@ function renderIntradayHtml() {
                 <div class="xp-post-head">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     ${prevVisit && Number(c.latestTs || 0) > Number(prevVisit.ts || 0) ? `<span class="xp-badge up">NEW</span>` : ''}
-                    <span class="xp-badge ${c.tier === 'T0' ? 'warn' : (c.category === 'tech_ai' ? 'tech' : 'neutral')}">${esc(c.tier)} · ${esc(c.categoryLabel)}</span>
+                    ${c.catalystTag ? `<span class="xp-badge ${c.catalystScore >= 68 ? 'tech' : 'neutral'}">${esc(c.catalystTag)}</span>` : ''}
+                    <span class="xp-badge ${c.tier === 'T0' ? 'warn' : 'neutral'}">${esc(c.tier)} · ${esc(c.categoryLabel)}</span>
                     ${(c.vips || []).map(v => `<span class="xp-badge warn">🎙️ ${esc(v.name)}</span>`).join('')}
                     <span class="xp-handle">${esc(fmtAuthor(c.handle, c.authorName))}</span>
                     ${c.isBreaking ? `<span class="xp-badge dn">突发</span>` : ''}

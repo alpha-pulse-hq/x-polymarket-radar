@@ -35,6 +35,7 @@ from intelligence import (  # noqa: E402
     build_review_digest,
     attach_implied_baskets,
     build_near_catalysts,
+    build_top_2h_catalysts,
     CATEGORY_META,
 )
 from translator import localize_markets_and_posts  # noqa: E402
@@ -101,6 +102,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         near_catalysts = build_near_catalysts(markets)
 
         raw_clusters = deduplicate_posts(merged_posts, markets)
+        top_2h = build_top_2h_catalysts(raw_clusters, max_items=6)
         alerts = build_flash_alerts(markets, raw_clusters, cfg)
         review = build_review_digest(markets, raw_clusters, anchors, review_hours=r_hours)
 
@@ -114,6 +116,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
             "fetchedAt": now_iso(),
             "categories": CATEGORY_META,
             "nearCatalysts": near_catalysts,
+            "top2hCatalysts": top_2h,
             "alerts": alerts,
             "markets": markets,
             "clusters": clean_clusters,

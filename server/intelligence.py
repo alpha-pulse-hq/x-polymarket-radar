@@ -286,6 +286,155 @@ AGGREGATOR_HANDLES = {
     "@TechTitans", "@AIExclusives", "@FinanceTitans", "@PoliticalLeaders",
 }
 
+ALPHA_BUYSIDE_HANDLES = {
+    "@SemiAnalysis_", "@dylan522p", "@jukan05", "@GavinSBaker", "@citrini",
+    "@MapleLeafCap", "@QihongF44102", "@NickTimiraos", "@berber_jin1", "@markgurman",
+    "@WSJTech", "@theinformation", "@DarioAmodei", "@sama", "@OpenAI", "@AnthropicAI",
+    "@satyanadella", "@sundarpichai", "@realDonaldTrump", "@FederalReserve", "@DeItaone",
+}
+
+BUYSIDE_KILL_RE = re.compile(
+    r"(^\s*RT\s*@|\bopinion\s*\||\bopinion:|op-ed|book review|best books|on books|"
+    r"\bpodcast\b|on this episode|in this episode|listen to |tune in |unusual bets|"
+    r"hands-on with|product\s*\(red\)|for generations, not quarters|fills new towers|"
+    r"new voices|this weekend to explain|side note:\s*our account|comment section|"
+    r"how .* changed my life|up wing story|sex dolls?|romantic companion|"
+    r"school board|noncitizen parents|fort hood|nidal hasan|firing squad|execution stay|"
+    r"dmv\s*[\"']?glitch|ballots came from|ballots cast|ethnicity of the victim|charitable gift|"
+    r"pollution controls on steel mills|gary, indiana|"
+    r"意见\s*\||最佳书籍|性玩偶|浪漫伴侣|播客的这一集中|聆听.*最新|如何改变我的生活|"
+    r"跨代投资|迈阿密金融增长|学校董事会|执行死刑|胡德堡|选票来自|评论部分)",
+    re.IGNORECASE,
+)
+
+CATALYST_RULES: list[tuple[str, int, re.Pattern[str]]] = [
+    (
+        "🧠 AI与算力链",
+        28,
+        re.compile(
+            r"\b(cowos|hbm|hbm3e|hbm4|dram|nand|wafer|tsmc|asml|b200|b300|gb200|gb300|h100|h200|blackwell|rubin|"
+            r"trainium|tpu|gpu|gpus|datacenter|data center|compute|rack|yield|inference|pretraining|post-training|"
+            r"token|gpt|o3|o4|claude|anthropic|openai|gemini|deepseek|grok|xai)\b|"
+            r"(算力|芯片|半导体|存储|晶圆|光刻|大模型|推理|预训练|服务器|台积电|英伟达)",
+            re.I,
+        ),
+    ),
+    (
+        "📊 业绩与资本动作",
+        27,
+        re.compile(
+            r"\b(revenue|arr|guidance|outlook|earnings|eps|gross margin|capex|backlog|bookings|orders|"
+            r"valuation|ipo|merger|acquisition|buyback|stake|funding|raises|falls short|falling behind|misses|beats|"
+            r"subpoena|probe|investigat|antitrust|sec filing)\b|"
+            r"(营收|业绩|指引|财报|毛利|资本开支|订单|估值|并购|回购|融资|反垄断|调查)",
+            re.I,
+        ),
+    ),
+    (
+        "🏦 联储与宏观定价",
+        27,
+        re.compile(
+            r"\b(cpi|pce|payroll|payrolls|nonfarm|unemployment|jobless|gdp|pmi|ism|retail sales|"
+            r"fomc|rate cut|rate hike|bps|basis points|powell|waller|bessent|treasury|yields?|auction|"
+            r"inflation|deflation|recession|qe|qt|balance sheet)\b|"
+            r"(非农|失业率|通胀|降息|加息|基点|美联储|鲍威尔|贝森特|美债|收益率|缩表)",
+            re.I,
+        ),
+    ),
+    (
+        "🛃 关税与产业政策",
+        25,
+        re.compile(
+            r"\b(tariff|tariffs|export control|entity list|chip ban|sanction|sanctions|trade deal|trade war|"
+            r"executive order|tax cut|reconciliation|debt ceiling|shutdown|subsidy|chips act)\b|"
+            r"(关税|出口管制|实体清单|芯片禁令|制裁|贸易协议|贸易战|税改|债务上限|政府停摆)",
+            re.I,
+        ),
+    ),
+    (
+        "🌍 地缘与能源航运",
+        23,
+        re.compile(
+            r"\b(hormuz|strait|red sea|ceasefire|missile|airstrike|strike|nuclear|uranium|enrichment|"
+            r"opec|crude|brent|wti|lng|pipeline|refinery|invasion|mobilization)\b|"
+            r"(霍尔木兹|红海|停火|导弹|空袭|核设施|原油|炼油厂|天然气管道|欧佩克)",
+            re.I,
+        ),
+    ),
+    (
+        "📉 资金与极端仓位",
+        22,
+        re.compile(
+            r"\b(liquidat|oversold|overbought|short squeeze|outperform|underperform|drawdown|"
+            r"inflows?|outflows?|positioning|cta|gamma|rsi|all-time high|lowest level since|record high)\b|"
+            r"(清算|爆仓|超卖|超买|逼空|资金流入|资金流出|仓位|创纪录|最低水平|历史新高)",
+            re.I,
+        ),
+    ),
+]
+
+QUANT_DATA_RE = re.compile(
+    r"(\d+(?:\.\d+)?\s*%|\$\s*\d+|\b\d+(?:\.\d+)?\s*(?:bps|bp|billion|million|trillion|bn|mn|t|b|gw|mw)\b|"
+    r"\d+(?:\.\d+)?\s*(?:亿|万亿|基点|美元|百分点|倍))",
+    re.I,
+)
+
+
+def score_buyside_catalyst(c: dict[str, Any]) -> tuple[int, str, bool]:
+    """Return (catalyst_score 0..100, catalyst_tag, is_hard_buyside_signal)."""
+    raw = f"{c.get('textEn') or ''} {c.get('text') or ''}"
+    if BUYSIDE_KILL_RE.search(raw):
+        return 0, "", False
+
+    handle = c.get("handle", "")
+    if handle in ALPHA_BUYSIDE_HANDLES:
+        score = 28
+    elif c.get("tier") == "T0":
+        score = 22
+    elif c.get("tier") == "T1":
+        score = 16
+    else:
+        score = 10
+
+    best_tag = ""
+    best_pts = 0
+    matched_cats = 0
+    for tag, pts, pat in CATALYST_RULES:
+        if pat.search(raw):
+            matched_cats += 1
+            if pts > best_pts:
+                best_pts = pts
+                best_tag = tag
+    score += best_pts + min(8, max(0, matched_cats - 1) * 4)
+
+    has_quant = bool(QUANT_DATA_RE.search(raw))
+    if has_quant:
+        score += 11
+    if c.get("tickers"):
+        score += 8
+    if "【深度长文】" in raw or re.search(r"\b(scoop|exclusive)\b", raw, re.I):
+        score += 12
+
+    res_n = int(c.get("resonanceCount") or 1)
+    if res_n >= 2:
+        score += min(26, (res_n - 1) * 12)
+
+    lm = c.get("linkedMarket")
+    if lm:
+        score += 12
+        if abs(float(lm.get("chg1h") or 0)) >= 2.0 or abs(float(lm.get("chg24h") or 0)) >= 5.0:
+            score += 14
+
+    # Penalize vague commentary / generic media stories that lack hard catalyst factors, quant data, and market links
+    if matched_cats == 0 and not has_quant and not lm:
+        score -= 25
+
+    final_score = max(0, min(100, score))
+    is_hard = final_score >= 46 and (matched_cats >= 1 or bool(lm) or (handle in ALPHA_BUYSIDE_HANDLES and (has_quant or bool(c.get("tickers")))))
+    if not best_tag:
+        best_tag = "📌 市场动态"
+    return final_score, best_tag, is_hard
+
 
 def _dedup_fingerprint(raw: str) -> tuple[str, set[str]]:
     """Build normalized fingerprint + rich English/CJK token set for cross-source duplicate elimination."""
@@ -323,6 +472,8 @@ def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]
 
     for p in chron:
         raw_en = p.get("textEn") or p.get("text", "")
+        if BUYSIDE_KILL_RE.search(f"{raw_en} {p.get('text', '')}"):
+            continue
         norm_fp, d_toks = _dedup_fingerprint(raw_en)
         m_toks = tokenize(raw_en)
         if not d_toks and not norm_fp:
@@ -425,7 +576,7 @@ def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]
         lead = c["lead"]
         combined_en = " ".join(s.get("textEn") or s.get("text", "") for s in c["sources"][:3])
         vips = detect_vip_speakers(combined_en, lead["handle"])
-        out.append({
+        item_obj = {
             "id": c["id"],
             "handle": lead["handle"],
             "authorName": lead["authorName"],
@@ -447,10 +598,77 @@ def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]
             "vips": vips,
             "linkedMarket": linked,
             "_tokens": c["_tokens"],
-        })
+        }
+        cat_score, cat_tag, is_hard = score_buyside_catalyst(item_obj)
+        if cat_score < 32:
+            continue
+        item_obj["catalystScore"] = cat_score
+        item_obj["catalystTag"] = cat_tag
+        item_obj["isBuySide"] = is_hard
+        out.append(item_obj)
 
     out.sort(key=lambda x: x["latestTs"], reverse=True)
     return out
+
+
+def build_top_2h_catalysts(clusters: list[dict[str, Any]], max_items: int = 6) -> dict[str, Any]:
+    """Select the highest-impact market-moving catalysts from the past 2 hours (with graceful quiet-hours fallback)."""
+    now_ts = int(time.time())
+    strict_2h: list[tuple[float, dict[str, Any]]] = []
+    extended_6h: list[tuple[float, dict[str, Any]]] = []
+
+    for c in clusters:
+        if not c.get("isBuySide") or is_self_referential_polymarket(c):
+            continue
+        age = max(0, now_ts - int(c.get("latestTs") or 0))
+        base = float(c.get("catalystScore") or 0)
+        if age <= 7200:
+            recency_boost = max(0.0, (7200 - age) / 7200.0) * 10.0
+            strict_2h.append((base + recency_boost, c))
+        elif age <= 6 * 3600 and base >= 52:
+            extended_6h.append((base, c))
+
+    strict_2h.sort(key=lambda x: x[0], reverse=True)
+    extended_6h.sort(key=lambda x: x[0], reverse=True)
+
+    picked: list[dict[str, Any]] = []
+    used_mkts: set[str] = set()
+    ticker_counts: dict[str, int] = {}
+
+    def try_take(cand: dict[str, Any], in_2h: bool) -> bool:
+        lm_id = (cand.get("linkedMarket") or {}).get("id")
+        if lm_id and lm_id in used_mkts:
+            return False
+        tks = cand.get("tickers") or []
+        lead_tk = tks[0] if tks else ""
+        if lead_tk and ticker_counts.get(lead_tk, 0) >= 2:
+            return False
+        if lm_id:
+            used_mkts.add(lm_id)
+        if lead_tk:
+            ticker_counts[lead_tk] = ticker_counts.get(lead_tk, 0) + 1
+        entry = {k: v for k, v in cand.items() if k != "_tokens"}
+        entry["within2h"] = in_2h
+        picked.append(entry)
+        return True
+
+    for _, c in strict_2h:
+        try_take(c, True)
+        if len(picked) >= max_items:
+            break
+
+    strict_count = len(picked)
+    if len(picked) < 4:
+        for _, c in extended_6h:
+            try_take(c, False)
+            if len(picked) >= min(5, max_items):
+                break
+
+    return {
+        "strict2hCount": strict_count,
+        "windowNote": "过去 2 小时实锤催化剂" if strict_count >= 3 else "过去 2 小时（休市清淡期补充近 6h 高分催化剂）",
+        "items": picked,
+    }
 
 
 SELF_PROMO_RE = re.compile(

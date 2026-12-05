@@ -83,6 +83,7 @@ def build_site(out_dir: Path | None = None, refresh: bool = True) -> Path:
         },
         "categories": raw_state.get("categories"),
         "nearCatalysts": raw_state.get("nearCatalysts", []),
+        "top2hCatalysts": raw_state.get("top2hCatalysts", {"strict2hCount": 0, "windowNote": "过去 2 小时实锤催化剂", "items": []}),
         "alerts": raw_state.get("alerts", []),
         "markets": raw_state.get("markets", []),
         "clusters": raw_state.get("clusters", []),

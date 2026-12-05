@@ -55,6 +55,7 @@ jobs:
       - name: Fetch live Polymarket + X feeds, translate to Chinese & build static site
         env:
           SKIP_WECHAT_NOTIFY: '1'
+          SKIP_PAID_X_POLL: '1'
           RADAR_PASSCODE: ${{ vars.RADAR_PASSCODE }}
           TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}

@@ -690,7 +690,7 @@ def _fetch_gnews_vip_rss(src: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for item in root.findall(".//item")[:20]:
         raw_title = clean_html_text(item.findtext("title") or "")
-        if not raw_title or NOISE_TITLE_PATTERNS.search(raw_title):
+        if not raw_title or NOISE_TITLE_PATTERNS.search(raw_title) or X_FLUFF_PROMO_RE.search(raw_title) or X_OFFTOPIC_NOISE_RE.search(raw_title):
             continue
         # Google News titles end with " - Outlet Name"
         outlet = ""
@@ -750,6 +750,8 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
             if byline:
                 full_txt = f"{full_txt}{byline}"
             if not full_txt or not is_market_relevant(full_txt, specialist=bool(src.get("specialist"))):
+                continue
+            if X_FLUFF_PROMO_RE.search(full_txt) or X_OFFTOPIC_NOISE_RE.search(full_txt):
                 continue
             ts = parse_any_timestamp(pub)
             uid = hashlib.md5((link or title).encode("utf-8")).hexdigest()[:14]
@@ -814,24 +816,23 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-FAST_X_HANDLES = {"DeItaone", "wallstengine", "NickTimiraos", "TrumpDailyPosts", "sentdefender", "business"}
-MEDIUM_X_HANDLES = {
-    "elonmusk", "KobeissiLetter", "GlobalMktObserv", "SemiAnalysis_", "dylan522p",
-    "jukan05", "GavinSBaker", "citrini", "berber_jin1", "markgurman", "unusual_whales", "QihongF44102",
-}
-
 X_FLUFF_PROMO_RE = re.compile(
-    r"(side note:\s*our account|follow us for|subscribe to our|link in bio|looking forward to joining\s+@|"
-    r"tune in (?:at|today)|catch me on|listen to (?:the latest|our)|on this episode of|new podcast|new episode|"
+    r"(side note:\s*our account|comment section|follow us for|subscribe to our|link in bio|"
+    r"looking forward to joining\s+@|tune in (?:at|today|sunday|monday)|catch me on|listen to |"
+    r"on this episode|in this episode|new podcast|new episode|unusual bets|power on podcast|"
+    r"on books|best books|book review|\bopinion\s*\||\bopinion:|op-ed|hands-on with|product\s*\(red\)|"
+    r"new voices|this weekend to explain|for generations, not quarters|fills new towers|"
     r"check out my (?:video|youtube)|\bgiveaway\b|good morning everyone|happy (?:friday|weekend|thanksgiving|holidays)|"
-    r"favorite scene from|wolf of wall street|i regret to inform you|^pod!+$|sex dolls? into romantic)",
+    r"favorite scene from|wolf of wall street|i regret to inform you|^pod!+$|sex dolls?|romantic companion|"
+    r"how .* changed my life|up wing story)",
     re.IGNORECASE,
 )
 
 X_OFFTOPIC_NOISE_RE = re.compile(
-    r"\b(fort hood killer|murder trial|serial killer|sex offender|ethnicity of the victim|"
-    r"charitable gift|dmv\s+[\"']?glitch|voter roll|ballots came from|oscars|grammys|super bowl|"
-    r"touchdown|\bnba\b|\bnfl\b|\bmlb\b|\bufc\b|rogan|taylor swift|kardashian)\b",
+    r"\b(fort hood|nidal hasan|firing squad|execution stay|death penalty|murder trial|serial killer|"
+    r"sex offender|ethnicity of the victim|school board|noncitizen parents|charitable gift|"
+    r"dmv\s*[\"']?glitch|voter roll|ballots came from|ballots cast|city council|mayor of|"
+    r"oscars|grammys|super bowl|touchdown|\bnba\b|\bnfl\b|\bmlb\b|\bufc\b|rogan|taylor swift|kardashian)\b",
     re.IGNORECASE,
 )
 
@@ -842,94 +843,189 @@ THEO_AI_STRICT_RE = re.compile(
     re.IGNORECASE,
 )
 
+POLICY_MARKET_STRICT_RE = re.compile(
+    r"\b(tariff|tariffs|trade|china|iran|russia|ukraine|israel|taiwan|hormuz|sanction|sanctions|"
+    r"export control|chip|ai|nvidia|openai|tesla|fed|fomc|powell|bessent|lutnick|rate|rates|"
+    r"tax|taxes|budget|debt ceiling|shutdown|treasury|dollar|oil|energy|lng|pipeline|antitrust|sec|doj|ftc|ipo|merger)\b",
+    re.IGNORECASE,
+)
+
 
 def _count_cjk(s: str) -> int:
     return len(re.findall(r"[\u4e00-\u9fff]", s or ""))
 
 
-def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer_token: str) -> list[dict[str, Any]]:
+def get_adaptive_x_ttl_sec() -> int:
+    """Market-hours adaptive polling cadence (Beijing Time) to cut off-hours X API spend by ~95%."""
+    now_cn = datetime.now(TZ_CN)
+    wd = now_cn.weekday()  # 0=Mon ... 5=Sat, 6=Sun
+    hm = now_cn.hour + now_cn.minute / 60.0
+    # Weekend market closed: Sat 06:00 CST -> Mon 06:00 CST => poll once per 60m
+    if (wd == 5 and hm >= 6.0) or (wd == 6) or (wd == 0 and hm < 6.0):
+        return 3600
+    # US Pre-market + Regular Trading Hours (19:30 -> 05:00 CST) => poll every 15m
+    if hm >= 19.5 or hm < 5.0:
+        return 900
+    # Asian / European daytime => poll every 30m
+    return 1800
+
+
+def _parse_and_filter_x_tweet(t: dict[str, Any], src: dict[str, Any]) -> dict[str, Any] | None:
     username = src.get("xHandle") or src["target"].lstrip("@")
     uname_low = username.lower()
-    out: list[dict[str, Any]] = []
-    if twitterapi_io_key:
-        url = f"https://api.twitterapi.io/twitter/user/last_tweets?userName={urllib.parse.quote(username)}"
-        raw = json.loads(http_get(url, headers={"X-API-Key": twitterapi_io_key}, timeout=11.0))
-        tweets = (raw.get("data") or {}).get("tweets") or raw.get("tweets") or []
-        for t in tweets[:18]:
-            # Layer 1: Drop all retweets & random replies to followers (keep self-threads)
-            if t.get("isRetweet"):
-                continue
-            raw_txt = clean_html_text(str(t.get("text") or ""))
-            if raw_txt.lstrip().startswith("RT @"):
-                continue
-            if t.get("isReply"):
-                reply_to = str(t.get("inReplyToUsername") or "").strip().lower()
-                if reply_to and reply_to != uname_low:
+
+    if t.get("isRetweet"):
+        return None
+    raw_txt = clean_html_text(str(t.get("text") or ""))
+    if not raw_txt or raw_txt.lstrip().startswith("RT @"):
+        return None
+    if t.get("isReply"):
+        reply_to = str(t.get("inReplyToUsername") or "").strip().lower()
+        if reply_to and reply_to != uname_low:
+            return None
+
+    art = t.get("article") if isinstance(t.get("article"), dict) else None
+    art_title = clean_html_text(str(art.get("title") or "")) if art else ""
+    art_prev = clean_html_text(str(art.get("preview_text") or "")) if art else ""
+
+    stripped_core = re.sub(r"https?://\S+", "", raw_txt)
+    stripped_core = re.sub(r"^(@\w+\s*)+", "", stripped_core).strip()
+    cjk_n = _count_cjk(stripped_core)
+
+    if art_title:
+        txt = f"【深度长文】{art_title}"
+        if art_prev and art_prev.lower() not in art_title.lower():
+            txt = f"{txt} — {art_prev[:220]}"
+        elif stripped_core and stripped_core.lower() not in art_title.lower():
+            txt = f"{txt} — {stripped_core[:180]}"
+    else:
+        txt = stripped_core or raw_txt
+        qt = t.get("quoted_tweet") if isinstance(t.get("quoted_tweet"), dict) else None
+        if qt:
+            if len(stripped_core) < 28 and cjk_n < 12:
+                return None
+            qt_author = ((qt.get("author") or {}).get("userName") or "").strip()
+            qt_txt = re.sub(r"https?://\S+", "", clean_html_text(str(qt.get("text") or ""))).strip()
+            if qt_txt and len(txt) < 360:
+                prefix_q = f"@{qt_author}: " if qt_author else ""
+                txt = f"{txt} （评 {prefix_q}{qt_txt[:110]}）"
+        else:
+            if len(stripped_core) < 32 and cjk_n < 14:
+                return None
+
+    if X_FLUFF_PROMO_RE.search(txt) or X_OFFTOPIC_NOISE_RE.search(txt):
+        return None
+
+    # Domain-specific buy-side guardrails
+    if uname_low == "theo":
+        if not THEO_AI_STRICT_RE.search(txt):
+            return None
+    elif uname_low in ("trumpdailyposts", "whitehouse", "sentdefender", "billackman"):
+        if not POLICY_MARKET_STRICT_RE.search(txt):
+            return None
+    elif not src.get("specialist", True) and cjk_n < 10:
+        if not is_market_relevant(txt, specialist=False):
+            return None
+
+    tid = str(t.get("id") or hashlib.md5(txt.encode("utf-8")).hexdigest()[:12])
+    ts = parse_any_timestamp(t.get("createdAt"))
+    cat, _ = classify_text(txt, fallback=src.get("category", "all"))
+    return {
+        "id": f"x_{username}_{tid}",
+        "sourceId": src["id"],
+        "handle": f"@{username}",
+        "authorName": src["name"],
+        "tier": src.get("tier", "T1"),
+        "channel": "X 原生直连",
+        "createdTs": ts,
+        "createdIso": ts_to_cn_iso(ts),
+        "text": txt[:540],
+        "url": t.get("url") or f"https://x.com/{username}/status/{tid}",
+        "category": cat,
+        "isBreaking": bool(BREAKING_RE.search(txt)) or username in ("DeItaone", "wallstengine") or "scoop" in txt.lower(),
+        "tickers": extract_tickers(txt),
+    }
+
+
+def _fetch_x_batched_incremental(
+    x_sources: list[dict[str, Any]],
+    twitterapi_io_key: str,
+    store: Any = None,
+    force_poll: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, tuple[str, int, str | None]]]:
+    """Batch 12 handles per single OR query + since_time cursor => cuts API credits by ~95%."""
+    out_posts: list[dict[str, Any]] = []
+    status_by_id: dict[str, tuple[str, int, str | None]] = {}
+    if not x_sources:
+        return out_posts, status_by_id
+
+    now_ts = int(time.time())
+    adaptive_ttl = 180 if force_poll else get_adaptive_x_ttl_sec()
+    skip_env = os.environ.get("SKIP_PAID_X_POLL") == "1"
+
+    total_cached = 0
+    cached_by_id: dict[str, int] = {}
+    if store is not None:
+        for s in x_sources:
+            c = store.count_recent_posts_for_source(s["id"], hours=72.0)
+            cached_by_id[s["id"]] = c
+            total_cached += c
+
+    if skip_env and total_cached > 0:
+        for s in x_sources:
+            status_by_id[s["id"]] = ("ok", cached_by_id.get(s["id"], 0), None)
+        return out_posts, status_by_id
+
+    src_by_low: dict[str, dict[str, Any]] = {
+        (s.get("xHandle") or s["target"].lstrip("@")).lower(): s for s in x_sources
+    }
+    chunks = [x_sources[i : i + 12] for i in range(0, len(x_sources), 12)]
+
+    def poll_chunk(idx_and_chunk: tuple[int, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, bool]:
+        idx, chunk = idx_and_chunk
+        bkey = f"__x_batch_v2_{idx}__"
+        last_ts = store.get_source_last_poll(bkey) if store is not None else 0
+        chunk_cached = sum(cached_by_id.get(s["id"], 0) for s in chunk)
+        if last_ts > 0 and (now_ts - last_ts) < adaptive_ttl and chunk_cached > 0:
+            return chunk, [], None, True
+
+        since_ts = max(last_ts - 45, now_ts - 6 * 3600) if last_ts > 0 else (now_ts - 18 * 3600)
+        or_clause = " OR ".join(f"from:{s.get('xHandle') or s['target'].lstrip('@')}" for s in chunk)
+        q = f"({or_clause}) since_time:{since_ts} -filter:nativeretweets -filter:replies"
+        url = f"https://api.twitterapi.io/twitter/tweet/advanced_search?queryType=Latest&query={urllib.parse.quote(q)}"
+        try:
+            raw = json.loads(http_get(url, headers={"X-API-Key": twitterapi_io_key}, timeout=12.0))
+            tweets = raw.get("tweets") or (raw.get("data") or {}).get("tweets") or []
+            parsed: list[dict[str, Any]] = []
+            for tw in tweets:
+                au = str(((tw.get("author") or {}).get("userName") or "")).strip().lower()
+                src = src_by_low.get(au)
+                if not src:
                     continue
+                item = _parse_and_filter_x_tweet(tw, src)
+                if item:
+                    parsed.append(item)
+            if store is not None:
+                store.set_source_last_poll(bkey, now_ts)
+            return chunk, parsed, None, False
+        except Exception as exc:
+            return chunk, [], str(exc)[:80], False
 
-            # Enrich X Long-form Articles (used heavily by Gavin Baker, Citrini, SemiAnalysis, Qihong, Dario)
-            art = t.get("article") if isinstance(t.get("article"), dict) else None
-            art_title = clean_html_text(str(art.get("title") or "")) if art else ""
-            art_prev = clean_html_text(str(art.get("preview_text") or "")) if art else ""
-
-            stripped_core = re.sub(r"https?://\S+", "", raw_txt)
-            stripped_core = re.sub(r"^(@\w+\s*)+", "", stripped_core).strip()
-            cjk_n = _count_cjk(stripped_core)
-
-            if art_title:
-                txt = f"【深度长文】{art_title}"
-                if art_prev and art_prev.lower() not in art_title.lower():
-                    txt = f"{txt} — {art_prev[:220]}"
-                elif stripped_core and stripped_core.lower() not in art_title.lower():
-                    txt = f"{txt} — {stripped_core[:180]}"
-            else:
-                txt = stripped_core or raw_txt
-                # Layer 2: Quote-tweet handling — drop lazy 1-word reactions ("Yes", "True", "💯"), keep substantive takes with context
-                qt = t.get("quoted_tweet") if isinstance(t.get("quoted_tweet"), dict) else None
-                if qt:
-                    if len(stripped_core) < 24 and cjk_n < 10:
-                        continue
-                    qt_author = ((qt.get("author") or {}).get("userName") or "").strip()
-                    qt_txt = re.sub(r"https?://\S+", "", clean_html_text(str(qt.get("text") or ""))).strip()
-                    if qt_txt and len(txt) < 360:
-                        prefix_q = f"@{qt_author}: " if qt_author else ""
-                        txt = f"{txt} （评 {prefix_q}{qt_txt[:110]}）"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        for chunk, items, err, from_cache in pool.map(poll_chunk, enumerate(chunks)):
+            out_posts.extend(items)
+            new_cnt_by_sid: dict[str, int] = {}
+            for it in items:
+                new_cnt_by_sid[it["sourceId"]] = new_cnt_by_sid.get(it["sourceId"], 0) + 1
+            for s in chunk:
+                sid = s["id"]
+                tot = cached_by_id.get(sid, 0) + new_cnt_by_sid.get(sid, 0)
+                if err:
+                    status_by_id[sid] = ("ok" if tot > 0 else "error", tot, None if tot > 0 else err)
                 else:
-                    # Drop cryptic 1-liner shitposts / bare links without substance
-                    if len(stripped_core) < 28 and cjk_n < 12:
-                        continue
+                    status_by_id[sid] = ("ok", tot, None)
 
-            # Layer 3: Drop self-promotion, TV/podcast plugs, greetings, and off-topic crime/entertainment noise
-            if X_FLUFF_PROMO_RE.search(txt) or X_OFFTOPIC_NOISE_RE.search(txt):
-                continue
-
-            # Layer 4: Account-specific relevance guardrails
-            if uname_low == "theo":
-                if not THEO_AI_STRICT_RE.search(txt):
-                    continue
-            elif not src.get("specialist", True) and cjk_n < 10:
-                if not is_market_relevant(txt, specialist=False):
-                    continue
-
-            tid = str(t.get("id") or hashlib.md5(txt.encode("utf-8")).hexdigest()[:12])
-            ts = parse_any_timestamp(t.get("createdAt"))
-            cat, _ = classify_text(txt, fallback=src.get("category", "all"))
-            out.append({
-                "id": f"x_{username}_{tid}",
-                "sourceId": src["id"],
-                "handle": f"@{username}",
-                "authorName": src["name"],
-                "tier": src.get("tier", "T1"),
-                "channel": "X 原生直连",
-                "createdTs": ts,
-                "createdIso": ts_to_cn_iso(ts),
-                "text": txt[:540],
-                "url": t.get("url") or f"https://x.com/{username}/status/{tid}",
-                "category": cat,
-                "isBreaking": bool(BREAKING_RE.search(txt)) or username in ("DeItaone", "wallstengine") or "scoop" in txt.lower(),
-                "tickers": extract_tickers(txt),
-            })
-        return out
+    return out_posts, status_by_id
 
     if x_bearer_token:
         q = urllib.parse.quote(f"from:{username} -is:retweet")
@@ -958,65 +1054,121 @@ def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer
     return out
 
 
-def fetch_x_and_wires(config: dict[str, Any], store: Any = None) -> dict[str, Any]:
+def fetch_x_and_wires(config: dict[str, Any], store: Any = None, force_x_poll: bool = False) -> dict[str, Any]:
     t_key = str(config.get("twitterApiIoKey") or os.environ.get("TWITTERAPI_IO_KEY") or "").strip()
     x_tok = str(config.get("xBearerToken") or os.environ.get("X_BEARER_TOKEN") or "").strip()
-    sources = [s for s in config.get("sources", []) if s.get("enabled", True)]
+    sources = [s for s in config.get("sources", []) if s.get("enabled", True) and s.get("kind") != "bsky"]
+
+    x_sources = [s for s in sources if s.get("kind") == "x_direct"]
+    non_x_sources = [s for s in sources if s.get("kind") != "x_direct"]
 
     posts: list[dict[str, Any]] = []
-    source_status: list[dict[str, Any]] = []
-    now_ts = int(time.time())
+    status_map: dict[str, dict[str, Any]] = {}
 
-    def run_one(src: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str | None, int | None]:
-        kind = src.get("kind", "bsky")
-        if kind == "x_direct" and not (t_key or x_tok):
-            return src, [], "standby_no_x_key", None
+    def run_non_x(src: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
+        kind = src.get("kind", "rss")
         try:
-            if kind == "bsky":
-                res = _fetch_bsky_source(src)
-            elif kind == "trump_rss":
+            if kind == "trump_rss":
                 res = _fetch_trump_truth_rss(src)
             elif kind == "gnews_rss":
                 res = _fetch_gnews_vip_rss(src)
             elif kind == "rss":
                 res = _fetch_rss_source(src)
-            elif kind == "x_direct":
-                # Smart TTL for paid X API to save ~85% credits while keeping SQLite posts active:
-                # 10 min TTL for ultra-fast breaking handles (@DeItaone, @elonmusk, @berber_jin1), 25 min for slower handles
-                uname = src.get("xHandle") or src["target"].lstrip("@")
-                if uname in FAST_X_HANDLES or src.get("custom"):
-                    ttl_sec = 540
-                elif uname in MEDIUM_X_HANDLES:
-                    ttl_sec = 1440
-                else:
-                    ttl_sec = 2600
-                if store is not None:
-                    last_p = store.get_source_last_poll(src["id"])
-                    cached_cnt = store.count_recent_posts_for_source(src["id"], hours=72.0)
-                    if last_p > 0 and (now_ts - last_p) < ttl_sec and cached_cnt > 0:
-                        return src, [], None, cached_cnt
-                res = _fetch_x_direct_source(src, t_key, x_tok)
-                if store is not None:
-                    store.set_source_last_poll(src["id"], now_ts)
             else:
                 res = []
-            return src, res, None, None
+            return src, res, None
         except Exception as exc:
-            return src, [], str(exc)[:80], None
+            return src, [], str(exc)[:80]
 
+    # Run free RSS/Atom feeds concurrently alongside 3-chunk batched incremental X query
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        for src, items, err, cached_cnt in pool.map(run_one, sources):
+        non_x_futs = [pool.submit(run_non_x, s) for s in non_x_sources]
+        if x_sources:
+            if t_key:
+                x_fut = pool.submit(_fetch_x_batched_incremental, x_sources, t_key, store, force_x_poll)
+            else:
+                x_fut = None
+        else:
+            x_fut = None
+
+        for fut in non_x_futs:
+            src, items, err = fut.result()
             posts.extend(items)
-            source_status.append({
+            status_map[src["id"]] = {
                 "id": src["id"],
                 "handle": src["handle"],
                 "name": src["name"],
                 "tier": src.get("tier", "T1"),
                 "kind": src.get("kind"),
-                "count": cached_cnt if cached_cnt is not None else len(items),
-                "status": "standby" if err == "standby_no_x_key" else ("error" if err else "ok"),
-                "error": None if err == "standby_no_x_key" else err,
-            })
+                "count": len(items),
+                "status": "error" if err else "ok",
+                "error": err,
+            }
+
+        if x_sources:
+            if x_fut is not None:
+                x_items, x_st_map = x_fut.result()
+                posts.extend(x_items)
+                for s in x_sources:
+                    st_code, cnt, err = x_st_map.get(s["id"], ("ok", 0, None))
+                    status_map[s["id"]] = {
+                        "id": s["id"],
+                        "handle": s["handle"],
+                        "name": s["name"],
+                        "tier": s.get("tier", "T1"),
+                        "kind": "x_direct",
+                        "count": cnt,
+                        "status": st_code,
+                        "error": err,
+                    }
+            elif x_tok:
+                for s in x_sources:
+                    try:
+                        uname = s.get("xHandle") or s["target"].lstrip("@")
+                        q = urllib.parse.quote(f"from:{uname} -is:retweet")
+                        url = f"https://api.x.com/2/tweets/search/recent?query={q}&max_results=10&tweet.fields=created_at"
+                        raw = json.loads(http_get(url, headers={"Authorization": f"Bearer {x_tok}"}, timeout=10.0))
+                        items = []
+                        for t in raw.get("data", []):
+                            txt = clean_html_text(str(t.get("text") or ""))
+                            if len(txt) < 28 or X_FLUFF_PROMO_RE.search(txt) or X_OFFTOPIC_NOISE_RE.search(txt):
+                                continue
+                            tid = str(t.get("id") or "")
+                            ts = parse_any_timestamp(t.get("created_at"))
+                            cat, _ = classify_text(txt, fallback=s.get("category", "all"))
+                            items.append({
+                                "id": f"x_{uname}_{tid}",
+                                "sourceId": s["id"],
+                                "handle": f"@{uname}",
+                                "authorName": s["name"],
+                                "tier": s.get("tier", "T1"),
+                                "channel": "X API v2",
+                                "createdTs": ts,
+                                "createdIso": ts_to_cn_iso(ts),
+                                "text": txt[:520],
+                                "url": f"https://x.com/{uname}/status/{tid}",
+                                "category": cat,
+                                "isBreaking": bool(BREAKING_RE.search(txt)) or s.get("tier") == "T0",
+                                "tickers": extract_tickers(txt),
+                            })
+                        posts.extend(items)
+                        status_map[s["id"]] = {"id": s["id"], "handle": s["handle"], "name": s["name"], "tier": s.get("tier", "T1"), "kind": "x_direct", "count": len(items), "status": "ok", "error": None}
+                    except Exception as exc:
+                        status_map[s["id"]] = {"id": s["id"], "handle": s["handle"], "name": s["name"], "tier": s.get("tier", "T1"), "kind": "x_direct", "count": 0, "status": "error", "error": str(exc)[:80]}
+            else:
+                for s in x_sources:
+                    status_map[s["id"]] = {
+                        "id": s["id"],
+                        "handle": s["handle"],
+                        "name": s["name"],
+                        "tier": s.get("tier", "T1"),
+                        "kind": "x_direct",
+                        "count": 0,
+                        "status": "standby",
+                        "error": None,
+                    }
+
+    source_status = [status_map[s["id"]] for s in sources if s["id"] in status_map]
 
     # Keep posts within last 72h and sort newest first
     cutoff = int(time.time() - 72 * 3600)

@@ -17,7 +17,7 @@ on:
         default: '12'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: "wechat-patrol"
@@ -31,6 +31,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -48,6 +50,7 @@ jobs:
 
       - name: Run 5-minute continuous WeChat patrol shift
         env:
+          PUBLISH_LIVE_DATA_BRANCH: '1'
           TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}

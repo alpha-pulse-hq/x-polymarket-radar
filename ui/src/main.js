@@ -355,10 +355,37 @@ async function refreshRadar(force = true, customHours = null) {
     renderTopbarOnly();
     try {
       let base = state.data;
-      try {
-        const resp = await fetch(`./radar-data.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (resp.ok) base = await resp.json();
-      } catch {}
+      const tsNow = Date.now();
+      const feedUrls = [
+        `https://raw.githubusercontent.com/alpha-pulse-hq/x-polymarket-radar/live-data/radar-data.json?t=${tsNow}`,
+        `https://testingcf.jsdelivr.net/gh/alpha-pulse-hq/x-polymarket-radar@live-data/radar-data.json?t=${tsNow}`,
+        `./radar-data.json?t=${tsNow}`,
+      ];
+      const settledFeeds = await Promise.allSettled(
+        feedUrls.map(async u => {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 5000);
+          try {
+            const r = await fetch(u, { cache: 'no-store', signal: ctrl.signal });
+            if (!r.ok) throw new Error(String(r.status));
+            return await r.json();
+          } finally {
+            clearTimeout(tid);
+          }
+        })
+      );
+      let bestJson = null;
+      let bestSnapTs = -1;
+      for (const s of settledFeeds) {
+        if (s.status === 'fulfilled' && s.value && Array.isArray(s.value.markets)) {
+          const snapTs = Date.parse(s.value.fetchedAt || '') || 0;
+          if (snapTs > bestSnapTs) {
+            bestSnapTs = snapTs;
+            bestJson = s.value;
+          }
+        }
+      }
+      if (bestJson) base = bestJson;
       const { data: liveMerged, liveUpdated, newPostsCount } = await enrichWithBrowserLive(base);
       if (liveMerged) {
         liveMerged.bookmarks = loadLocalBookmarks();

@@ -1,18 +1,21 @@
-"""Continuous lightweight cloud patrol daemon for 5-minute WeChat S/A-tier alerts & 07:30 daily briefing.
-
-Designed to run cleanly inside a dedicated GitHub Actions runner shift (~55 minutes = 12 ticks x 5m)
-with zero dependency on Node.js or GitHub Pages deployment, ensuring SQLite cooldown state is always
-persisted cleanly at the end of every shift.
+"""Continuous lightweight cloud patrol daemon for 5-minute WeChat S/A-tier alerts, 07:30 daily briefing,
+and real-time `live-data` JSON feed publishing for the public web dashboard (zero extra API cost).
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone, timedelta
+import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import time
+from typing import Any
 
 SERVER_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SERVER_DIR.parent
 sys.path.insert(0, str(SERVER_DIR))
 
 from mcp_server import collect_and_build_state, STORE  # noqa: E402
@@ -25,28 +28,111 @@ def now_cn_str() -> str:
     return datetime.now(TZ_CN).strftime("%Y-%m-%d %H:%M:%S CST")
 
 
+def build_sanitized_public_json(raw_state: dict[str, Any], notify_res: dict[str, Any]) -> str:
+    public_data = {
+        "fetchedAt": raw_state.get("fetchedAt"),
+        "notifierStatus": {
+            "configured": bool(notify_res.get("enabled")),
+            "lastRunSent": bool(notify_res.get("sent")),
+            "lastRunTypes": notify_res.get("types", []),
+        },
+        "categories": raw_state.get("categories"),
+        "nearCatalysts": raw_state.get("nearCatalysts", []),
+        "top2hCatalysts": raw_state.get("top2hCatalysts", {"strict2hCount": 0, "windowNote": "过去 2 小时实锤催化剂", "items": []}),
+        "alerts": raw_state.get("alerts", []),
+        "markets": raw_state.get("markets", []),
+        "clusters": raw_state.get("clusters", []),
+        "anchors": raw_state.get("anchors", []),
+        "review": raw_state.get("review", {}),
+        "sourceStatus": [
+            {"id": s["id"], "handle": s["handle"], "name": s["name"], "tier": s["tier"], "kind": s["kind"], "count": s["count"], "status": s["status"]}
+            for s in raw_state.get("sourceStatus", [])
+            if s.get("status") == "ok"
+        ],
+        "archiveDates": raw_state.get("archiveDates", []),
+        "bookmarks": [],
+    }
+    return json.dumps(public_data, ensure_ascii=False)
+
+
+def publish_live_data_branch(json_str: str) -> bool:
+    """Push sanitized radar-data.json to orphan `live-data` branch via pure git plumbing (0 working-tree touch)."""
+    if os.environ.get("PUBLISH_LIVE_DATA_BRANCH") != "1":
+        return False
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as tf:
+            tf.write(json_str)
+            tmp_path = tf.name
+        try:
+            blob_sha = subprocess.check_output(
+                ["git", "hash-object", "-w", tmp_path],
+                cwd=str(PROJECT_ROOT),
+                text=True,
+            ).strip()
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+        tree_input = f"100644 blob {blob_sha}\tradar-data.json\n"
+        tree_sha = subprocess.check_output(
+            ["git", "mktree"],
+            input=tree_input,
+            cwd=str(PROJECT_ROOT),
+            text=True,
+        ).strip()
+
+        env = dict(os.environ)
+        env["GIT_AUTHOR_NAME"] = "radar-bot"
+        env["GIT_AUTHOR_EMAIL"] = "noreply@github.com"
+        env["GIT_COMMITTER_NAME"] = "radar-bot"
+        env["GIT_COMMITTER_EMAIL"] = "noreply@github.com"
+
+        commit_sha = subprocess.check_output(
+            ["git", "commit-tree", tree_sha, "-m", f"data: live snapshot {now_cn_str()}"],
+            cwd=str(PROJECT_ROOT),
+            env=env,
+            text=True,
+        ).strip()
+
+        subprocess.check_call(
+            ["git", "push", "-f", "origin", f"{commit_sha}:refs/heads/live-data"],
+            cwd=str(PROJECT_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+        )
+        return True
+    except Exception as exc:
+        print(f"[{now_cn_str()}] live-data push skipped ({type(exc).__name__}): {exc}", flush=True)
+        return False
+
+
 def run_patrol(iterations: int, interval_sec: int) -> int:
     creds_ok = has_wechat_credentials()
+    pub_live = os.environ.get("PUBLISH_LIVE_DATA_BRANCH") == "1"
     print(
-        f"[{now_cn_str()}] Starting WeChat Radar Patrol: iterations={iterations}, "
-        f"interval={interval_sec}s, wechat_secret_configured={creds_ok}",
+        f"[{now_cn_str()}] Starting Cloud Radar Patrol: iterations={iterations}, "
+        f"interval={interval_sec}s, wechat_secret={creds_ok}, publish_live_json={pub_live}",
         flush=True,
     )
-    if not creds_ok:
-        print(f"[{now_cn_str()}] No WeChat credentials configured; exiting patrol cleanly.", flush=True)
-        return 0
 
     total = max(1, iterations)
     for idx in range(1, total + 1):
         t0 = time.time()
         try:
             state = collect_and_build_state(force_refresh=True)
-            res = evaluate_and_notify(state, STORE)
+            res = evaluate_and_notify(state, STORE) if creds_ok else {"enabled": False, "sent": False, "types": []}
+            pushed_json = False
+            if pub_live:
+                j_str = build_sanitized_public_json(state, res)
+                pushed_json = publish_live_data_branch(j_str)
             print(
                 f"[{now_cn_str()}] Tick {idx}/{total}: "
                 f"markets={len(state.get('markets', []))} "
                 f"clusters={len(state.get('clusters', []))} "
-                f"alerts={len(state.get('alerts', []))} "
+                f"live_json_pushed={pushed_json} "
                 f"notify={res}",
                 flush=True,
             )
@@ -63,7 +149,7 @@ def run_patrol(iterations: int, interval_sec: int) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="5-minute continuous WeChat radar patrol shift")
+    parser = argparse.ArgumentParser(description="5-minute continuous WeChat & live-data radar patrol shift")
     parser.add_argument("--iterations", type=int, default=12, help="Number of 5-min ticks per shift (12 = ~55m)")
     parser.add_argument("--interval-sec", type=int, default=300, help="Seconds between patrol ticks (default 300s)")
     args = parser.parse_args()

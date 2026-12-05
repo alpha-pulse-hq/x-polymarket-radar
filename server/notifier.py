@@ -19,10 +19,14 @@ HIGH_IMPACT_VIP_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-T0_SCOOP_HANDLES = {"@WSJTech", "@theinformation", "@BBGTech", "@BBGMarkets", "@FTTech", "@NickTimiraos"}
+T0_SCOOP_HANDLES = {
+    "@WSJTech", "@theinformation", "@BBGTech", "@BBGMarkets", "@FTTech", "@NickTimiraos",
+    "@DeItaone", "@berber_jin1", "@MeghanBobrowsky", "@KobeissiLetter",
+}
 T0_SCOOP_TRIGGER_RE = re.compile(
-    r"\b(exclusive|scoop|breaking|stalls|misses|falls short|cuts target|raises|in talks|nears deal|"
-    r"acquisition|merger|ipo|subpoena|antitrust|probe|investigation|ban|export|tariff|rate cut|rate hike|emergency)\b",
+    r"\b(exclusive|scoop|breaking|stalls|falling behind|falls behind|misses|falls short|cuts target|"
+    r"raises|in talks|nears deal|acquisition|merger|ipo|subpoena|antitrust|probe|investigation|"
+    r"ban|export|tariff|rate cut|rate hike|emergency|prepared for a new war|ceasefire|strike|missile)\b",
     re.IGNORECASE,
 )
 CORE_MARKET_ENTITIES_RE = re.compile(
@@ -244,7 +248,12 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         if not vip_names:
             continue
         raw_en = c.get("textEn") or c.get("text") or ""
-        if c.get("handle") == "@realDonaldTrump" or HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or int(c.get("resonanceCount") or 1) >= 2:
+        if raw_en.lstrip().startswith("RT @"):
+            continue
+        is_direct_vip_post = c.get("handle") in ("@realDonaldTrump", "@FederalReserve") or (
+            c.get("handle") in ("@elonmusk", "@sama", "@WhiteHouse") and (HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or CORE_MARKET_ENTITIES_RE.search(raw_en))
+        )
+        if is_direct_vip_post or HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or int(c.get("resonanceCount") or 1) >= 2:
             dkey = f"A_VIP_{c['id']}"
             if not store.was_recently_notified(dkey, cooldown_sec=6 * 3600):
                 lm = c.get("linkedMarket")

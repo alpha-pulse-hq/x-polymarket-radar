@@ -812,6 +812,9 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+FAST_X_HANDLES = {"DeItaone", "elonmusk", "berber_jin1"}
+
+
 def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer_token: str) -> list[dict[str, Any]]:
     username = src.get("xHandle") or src["target"].lstrip("@")
     out: list[dict[str, Any]] = []
@@ -823,9 +826,17 @@ def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer
             txt = clean_html_text(str(t.get("text") or ""))
             if not txt:
                 continue
+            # Filter out casual/off-topic retweets (e.g. podcast/meme RTs) unless directly market-relevant
+            if txt.startswith("RT @") and not is_market_relevant(txt, specialist=False):
+                continue
+            if username in ("MeghanBobrowsky", "elonmusk", "sama") and not txt.startswith("RT @"):
+                # Keep original posts that have substance (>= 18 chars or market keyword)
+                if len(txt) < 18 and not is_market_relevant(txt, specialist=False):
+                    continue
             tid = str(t.get("id") or hashlib.md5(txt.encode("utf-8")).hexdigest()[:12])
             ts = parse_any_timestamp(t.get("createdAt"))
             cat, _ = classify_text(txt, fallback=src.get("category", "all"))
+            is_rt = txt.startswith("RT @")
             out.append({
                 "id": f"x_{username}_{tid}",
                 "sourceId": src["id"],
@@ -838,7 +849,7 @@ def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer
                 "text": txt[:520],
                 "url": t.get("url") or f"https://x.com/{username}/status/{tid}",
                 "category": cat,
-                "isBreaking": bool(BREAKING_RE.search(txt)) or src.get("tier") == "T0",
+                "isBreaking": (not is_rt) and (bool(BREAKING_RE.search(txt)) or username == "DeItaone" or "scoop" in txt.lower()),
                 "tickers": extract_tickers(txt),
             })
         return out
@@ -870,18 +881,19 @@ def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer
     return out
 
 
-def fetch_x_and_wires(config: dict[str, Any]) -> dict[str, Any]:
+def fetch_x_and_wires(config: dict[str, Any], store: Any = None) -> dict[str, Any]:
     t_key = str(config.get("twitterApiIoKey") or os.environ.get("TWITTERAPI_IO_KEY") or "").strip()
     x_tok = str(config.get("xBearerToken") or os.environ.get("X_BEARER_TOKEN") or "").strip()
     sources = [s for s in config.get("sources", []) if s.get("enabled", True)]
 
     posts: list[dict[str, Any]] = []
     source_status: list[dict[str, Any]] = []
+    now_ts = int(time.time())
 
-    def run_one(src: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
+    def run_one(src: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str | None, int | None]:
         kind = src.get("kind", "bsky")
         if kind == "x_direct" and not (t_key or x_tok):
-            return src, [], "standby_no_x_key"
+            return src, [], "standby_no_x_key", None
         try:
             if kind == "bsky":
                 res = _fetch_bsky_source(src)
@@ -892,15 +904,26 @@ def fetch_x_and_wires(config: dict[str, Any]) -> dict[str, Any]:
             elif kind == "rss":
                 res = _fetch_rss_source(src)
             elif kind == "x_direct":
+                # Smart TTL for paid X API to save ~85% credits while keeping SQLite posts active:
+                # 10 min TTL for ultra-fast breaking handles (@DeItaone, @elonmusk, @berber_jin1), 25 min for slower handles
+                uname = src.get("xHandle") or src["target"].lstrip("@")
+                ttl_sec = 540 if (uname in FAST_X_HANDLES or src.get("custom")) else 1440
+                if store is not None:
+                    last_p = store.get_source_last_poll(src["id"])
+                    cached_cnt = store.count_recent_posts_for_source(src["id"], hours=72.0)
+                    if last_p > 0 and (now_ts - last_p) < ttl_sec and cached_cnt > 0:
+                        return src, [], None, cached_cnt
                 res = _fetch_x_direct_source(src, t_key, x_tok)
+                if store is not None:
+                    store.set_source_last_poll(src["id"], now_ts)
             else:
                 res = []
-            return src, res, None
+            return src, res, None, None
         except Exception as exc:
-            return src, [], str(exc)[:80]
+            return src, [], str(exc)[:80], None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        for src, items, err in pool.map(run_one, sources):
+        for src, items, err, cached_cnt in pool.map(run_one, sources):
             posts.extend(items)
             source_status.append({
                 "id": src["id"],
@@ -908,7 +931,7 @@ def fetch_x_and_wires(config: dict[str, Any]) -> dict[str, Any]:
                 "name": src["name"],
                 "tier": src.get("tier", "T1"),
                 "kind": src.get("kind"),
-                "count": len(items),
+                "count": cached_cnt if cached_cnt is not None else len(items),
                 "status": "standby" if err == "standby_no_x_key" else ("error" if err else "ok"),
                 "error": None if err == "standby_no_x_key" else err,
             })

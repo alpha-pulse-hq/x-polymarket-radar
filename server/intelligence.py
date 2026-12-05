@@ -81,12 +81,23 @@ VIP_RULES: list[tuple[str, str, re.Pattern[str]]] = [
 ]
 
 
+DIRECT_VIP_HANDLES: dict[str, tuple[str, str]] = {
+    "@realDonaldTrump": ("特朗普", "politics"),
+    "@elonmusk": ("马斯克", "tech"),
+    "@sama": ("奥特曼", "tech"),
+    "@FederalReserve": ("美联储官员", "finance"),
+    "@WhiteHouse": ("特朗普", "politics"),
+}
+
+
 def detect_vip_speakers(text_en: str, handle: str = "") -> list[dict[str, str]]:
     found: list[dict[str, str]] = []
     seen: set[str] = set()
-    if handle == "@realDonaldTrump":
-        found.append({"name": "特朗普", "group": "politics"})
-        seen.add("特朗普")
+    is_pure_rt = (text_en or "").lstrip().startswith("RT @")
+    if handle in DIRECT_VIP_HANDLES and not is_pure_rt:
+        v_name, v_grp = DIRECT_VIP_HANDLES[handle]
+        found.append({"name": v_name, "group": v_grp})
+        seen.add(v_name)
     for name, grp, pat in VIP_RULES:
         if name not in seen and pat.search(text_en or ""):
             seen.add(name)

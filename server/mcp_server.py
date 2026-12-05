@@ -66,7 +66,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
                 float(cfg.get("minLiquidityUsd", 25000)),
                 float(cfg.get("minVol24hUsd", 10000)),
             )
-            f_xw = pool.submit(fetch_x_and_wires, cfg)
+            f_xw = pool.submit(fetch_x_and_wires, cfg, STORE)
             f_cm = pool.submit(fetch_cross_market)
             f_bk = pool.submit(fetch_sensitive_baskets)
 

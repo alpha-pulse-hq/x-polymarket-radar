@@ -504,6 +504,11 @@ class RadarStore:
                     last_prob REAL,
                     sent_ts INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS source_poll_state (
+                    source_id TEXT PRIMARY KEY,
+                    last_poll_ts INTEGER NOT NULL
+                );
                 """
             )
 
@@ -837,6 +842,30 @@ class RadarStore:
                 "INSERT OR REPLACE INTO sent_notifications (dedup_key, level, title, last_prob, sent_ts) VALUES (?, ?, ?, ?, ?)",
                 (dedup_key, level, title[:180], prob, int(time.time())),
             )
+
+    def get_source_last_poll(self, source_id: str) -> int:
+        with DB_LOCK, self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_poll_ts FROM source_poll_state WHERE source_id = ?",
+                (source_id,),
+            ).fetchone()
+        return int(row["last_poll_ts"]) if row else 0
+
+    def set_source_last_poll(self, source_id: str, ts: int | None = None) -> None:
+        with DB_LOCK, self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO source_poll_state (source_id, last_poll_ts) VALUES (?, ?)",
+                (source_id, int(ts or time.time())),
+            )
+
+    def count_recent_posts_for_source(self, source_id: str, hours: float = 72.0) -> int:
+        cutoff = int(time.time() - hours * 3600)
+        with DB_LOCK, self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM posts WHERE source_id = ? AND created_ts >= ?",
+                (source_id, cutoff),
+            ).fetchone()
+        return int(row["c"]) if row else 0
 
     def load_cache(self) -> dict[str, Any] | None:
         if not self.cache_path.is_file():

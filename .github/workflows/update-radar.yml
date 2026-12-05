@@ -43,6 +43,7 @@ jobs:
           path: data/radar.db
           key: radar-db-${{ github.run_id }}
           restore-keys: |
+            wechat-patrol-db-
             radar-db-
 
       - name: Build lightweight web frontend

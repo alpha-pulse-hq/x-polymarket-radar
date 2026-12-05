@@ -21,9 +21,8 @@ permissions:
 
 concurrency:
   group: "wechat-patrol"
-  # Never cancel an active 55-min shift so SQLite cooldown state is always saved to cache cleanly;
-  # GitHub keeps at most 1 pending next-shift job ready to take over immediately when the current shift ends.
-  cancel-in-progress: false
+  # Cancel old running shift ONLY when new code is pushed; keep false on cron schedule so SQLite cache always saves cleanly!
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   patrol:

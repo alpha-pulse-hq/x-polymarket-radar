@@ -3,16 +3,7 @@
  * Gracefully degrades to cloud radar-data.json if any upstream is unreachable on restricted mobile networks.
  */
 
-const LIVE_ACTORS = [
-  { id: 'x_polymarket', handle: '@Polymarket', name: 'Polymarket 实时突发', tier: 'T1', actor: 'polymarket.extwitter.link', cat: 'all' },
-  { id: 'x_sentdefender', handle: '@sentdefender', name: '地缘军情雷达', tier: 'T1', actor: 'sentdefenderx.bsky.social', cat: 'geopolitics' },
-  { id: 'x_unusualwhales', handle: '@unusual_whales', name: '美股异动巨鲸', tier: 'T1', actor: 'unusualwhales.bsky.social', cat: 'us_stocks' },
-  { id: 'x_nicktimiraos', handle: '@NickTimiraos', name: '新美联储通讯社', tier: 'T0', actor: 'nicktimiraos.bsky.social', cat: 'fed_macro' },
-  { id: 'x_wsj', handle: '@WSJ', name: '华尔街日报', tier: 'T1', actor: 'wsj.com', cat: 'all' },
-  { id: 'x_bloomberg', handle: '@business', name: '彭博社', tier: 'T1', actor: 'bloomberg.com', cat: 'all' },
-  { id: 'x_ft', handle: '@FT', name: '英国金融时报', tier: 'T1', actor: 'financialtimes.com', cat: 'all' },
-  { id: 'x_reuters', handle: '@Reuters', name: '路透社', tier: 'T1', actor: 'reuters.com', cat: 'geopolitics' },
-];
+const LIVE_ACTORS = []; // X mirrors retired in favor of 100% native X direct streams in cloud & local backend
 
 const CAT_SHORT = {
   us_stocks: '美股',

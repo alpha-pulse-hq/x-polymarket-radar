@@ -741,9 +741,11 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
             creators = [clean_html_text(c.text or "") for c in item.findall(dc_creator_tag) if c.text and len(c.text.strip()) < 45]
             byline = f" (记者: {', '.join(creators[:2])})" if creators and src["id"].startswith("scoop_") else ""
             full_txt = title
-            if desc and len(title) < 110 and src["id"] not in ("wire_techmeme", "wire_fj"):
+            if desc and len(title) < 110 and src["id"] not in ("wire_techmeme", "wire_fj", "wire_zerohedge"):
                 snippet = desc[:200].rsplit(" ", 1)[0]
-                if snippet.lower() not in title.lower():
+                n_t = re.sub(r"[^a-z0-9]+", "", title.lower())
+                n_s = re.sub(r"[^a-z0-9]+", "", snippet.lower())
+                if n_s[:35] not in n_t:
                     full_txt = f"{title} — {snippet}"
             if byline:
                 full_txt = f"{full_txt}{byline}"
@@ -812,43 +814,119 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-FAST_X_HANDLES = {"DeItaone", "elonmusk", "berber_jin1"}
+FAST_X_HANDLES = {"DeItaone", "wallstengine", "NickTimiraos", "TrumpDailyPosts", "sentdefender", "business"}
+MEDIUM_X_HANDLES = {
+    "elonmusk", "KobeissiLetter", "GlobalMktObserv", "SemiAnalysis_", "dylan522p",
+    "jukan05", "GavinSBaker", "citrini", "berber_jin1", "markgurman", "unusual_whales", "QihongF44102",
+}
+
+X_FLUFF_PROMO_RE = re.compile(
+    r"(side note:\s*our account|follow us for|subscribe to our|link in bio|looking forward to joining\s+@|"
+    r"tune in (?:at|today)|catch me on|listen to (?:the latest|our)|on this episode of|new podcast|new episode|"
+    r"check out my (?:video|youtube)|\bgiveaway\b|good morning everyone|happy (?:friday|weekend|thanksgiving|holidays)|"
+    r"favorite scene from|wolf of wall street|i regret to inform you|^pod!+$|sex dolls? into romantic)",
+    re.IGNORECASE,
+)
+
+X_OFFTOPIC_NOISE_RE = re.compile(
+    r"\b(fort hood killer|murder trial|serial killer|sex offender|ethnicity of the victim|"
+    r"charitable gift|dmv\s+[\"']?glitch|voter roll|ballots came from|oscars|grammys|super bowl|"
+    r"touchdown|\bnba\b|\bnfl\b|\bmlb\b|\bufc\b|rogan|taylor swift|kardashian)\b",
+    re.IGNORECASE,
+)
+
+THEO_AI_STRICT_RE = re.compile(
+    r"\b(ai|openai|gpt|o1|o3|o4|claude|anthropic|gemini|deepseek|qwen|llama|grok|xai|cursor|"
+    r"agent|agents|benchmark|nvidia|nvda|gpu|h100|b200|tpu|trainium|inference|token|tokens|"
+    r"model|models|llm|apple|google|microsoft|meta|amazon|aws|cloudflare|valuation|funding|ipo)\b",
+    re.IGNORECASE,
+)
+
+
+def _count_cjk(s: str) -> int:
+    return len(re.findall(r"[\u4e00-\u9fff]", s or ""))
 
 
 def _fetch_x_direct_source(src: dict[str, Any], twitterapi_io_key: str, x_bearer_token: str) -> list[dict[str, Any]]:
     username = src.get("xHandle") or src["target"].lstrip("@")
+    uname_low = username.lower()
     out: list[dict[str, Any]] = []
     if twitterapi_io_key:
         url = f"https://api.twitterapi.io/twitter/user/last_tweets?userName={urllib.parse.quote(username)}"
-        raw = json.loads(http_get(url, headers={"X-API-Key": twitterapi_io_key}, timeout=10.0))
+        raw = json.loads(http_get(url, headers={"X-API-Key": twitterapi_io_key}, timeout=11.0))
         tweets = (raw.get("data") or {}).get("tweets") or raw.get("tweets") or []
-        for t in tweets[:15]:
-            txt = clean_html_text(str(t.get("text") or ""))
-            if not txt:
+        for t in tweets[:18]:
+            # Layer 1: Drop all retweets & random replies to followers (keep self-threads)
+            if t.get("isRetweet"):
                 continue
-            # Drop pure retweets ("RT @...") and 1-word emoji fluff (e.g. "𝕏") so native X feeds stay 100% original signal
-            if txt.lstrip().startswith("RT @"):
+            raw_txt = clean_html_text(str(t.get("text") or ""))
+            if raw_txt.lstrip().startswith("RT @"):
                 continue
-            stripped_no_url = re.sub(r"https?://\S+", "", txt).strip()
-            if len(stripped_no_url) < 12:
+            if t.get("isReply"):
+                reply_to = str(t.get("inReplyToUsername") or "").strip().lower()
+                if reply_to and reply_to != uname_low:
+                    continue
+
+            # Enrich X Long-form Articles (used heavily by Gavin Baker, Citrini, SemiAnalysis, Qihong, Dario)
+            art = t.get("article") if isinstance(t.get("article"), dict) else None
+            art_title = clean_html_text(str(art.get("title") or "")) if art else ""
+            art_prev = clean_html_text(str(art.get("preview_text") or "")) if art else ""
+
+            stripped_core = re.sub(r"https?://\S+", "", raw_txt)
+            stripped_core = re.sub(r"^(@\w+\s*)+", "", stripped_core).strip()
+            cjk_n = _count_cjk(stripped_core)
+
+            if art_title:
+                txt = f"【深度长文】{art_title}"
+                if art_prev and art_prev.lower() not in art_title.lower():
+                    txt = f"{txt} — {art_prev[:220]}"
+                elif stripped_core and stripped_core.lower() not in art_title.lower():
+                    txt = f"{txt} — {stripped_core[:180]}"
+            else:
+                txt = stripped_core or raw_txt
+                # Layer 2: Quote-tweet handling — drop lazy 1-word reactions ("Yes", "True", "💯"), keep substantive takes with context
+                qt = t.get("quoted_tweet") if isinstance(t.get("quoted_tweet"), dict) else None
+                if qt:
+                    if len(stripped_core) < 24 and cjk_n < 10:
+                        continue
+                    qt_author = ((qt.get("author") or {}).get("userName") or "").strip()
+                    qt_txt = re.sub(r"https?://\S+", "", clean_html_text(str(qt.get("text") or ""))).strip()
+                    if qt_txt and len(txt) < 360:
+                        prefix_q = f"@{qt_author}: " if qt_author else ""
+                        txt = f"{txt} （评 {prefix_q}{qt_txt[:110]}）"
+                else:
+                    # Drop cryptic 1-liner shitposts / bare links without substance
+                    if len(stripped_core) < 28 and cjk_n < 12:
+                        continue
+
+            # Layer 3: Drop self-promotion, TV/podcast plugs, greetings, and off-topic crime/entertainment noise
+            if X_FLUFF_PROMO_RE.search(txt) or X_OFFTOPIC_NOISE_RE.search(txt):
                 continue
+
+            # Layer 4: Account-specific relevance guardrails
+            if uname_low == "theo":
+                if not THEO_AI_STRICT_RE.search(txt):
+                    continue
+            elif not src.get("specialist", True) and cjk_n < 10:
+                if not is_market_relevant(txt, specialist=False):
+                    continue
+
             tid = str(t.get("id") or hashlib.md5(txt.encode("utf-8")).hexdigest()[:12])
             ts = parse_any_timestamp(t.get("createdAt"))
             cat, _ = classify_text(txt, fallback=src.get("category", "all"))
-            is_rt = txt.startswith("RT @")
             out.append({
                 "id": f"x_{username}_{tid}",
                 "sourceId": src["id"],
                 "handle": f"@{username}",
                 "authorName": src["name"],
                 "tier": src.get("tier", "T1"),
-                "channel": "X Official",
+                "channel": "X 原生直连",
                 "createdTs": ts,
                 "createdIso": ts_to_cn_iso(ts),
-                "text": txt[:520],
+                "text": txt[:540],
                 "url": t.get("url") or f"https://x.com/{username}/status/{tid}",
                 "category": cat,
-                "isBreaking": (not is_rt) and (bool(BREAKING_RE.search(txt)) or username == "DeItaone" or "scoop" in txt.lower()),
+                "isBreaking": bool(BREAKING_RE.search(txt)) or username in ("DeItaone", "wallstengine") or "scoop" in txt.lower(),
                 "tickers": extract_tickers(txt),
             })
         return out
@@ -906,7 +984,12 @@ def fetch_x_and_wires(config: dict[str, Any], store: Any = None) -> dict[str, An
                 # Smart TTL for paid X API to save ~85% credits while keeping SQLite posts active:
                 # 10 min TTL for ultra-fast breaking handles (@DeItaone, @elonmusk, @berber_jin1), 25 min for slower handles
                 uname = src.get("xHandle") or src["target"].lstrip("@")
-                ttl_sec = 540 if (uname in FAST_X_HANDLES or src.get("custom")) else 1440
+                if uname in FAST_X_HANDLES or src.get("custom"):
+                    ttl_sec = 540
+                elif uname in MEDIUM_X_HANDLES:
+                    ttl_sec = 1440
+                else:
+                    ttl_sec = 2600
                 if store is not None:
                     last_p = store.get_source_last_poll(src["id"])
                     cached_cnt = store.count_recent_posts_for_source(src["id"], hours=72.0)

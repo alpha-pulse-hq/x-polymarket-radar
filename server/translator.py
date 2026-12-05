@@ -180,8 +180,8 @@ def translate_strings_cached(texts: list[str], store: Any) -> dict[str, str]:
     if not missing:
         return result
 
-    # Batches of 10 with max_workers=3 avoids 429 rate-limiting on shared cloud runner IPs
-    batches = [missing[i : i + 10] for i in range(0, len(missing), 10)]
+    # Batches of 6 with max_workers=3 keeps GET URL well under 2KB and avoids 429 rate-limiting
+    batches = [missing[i : i + 6] for i in range(0, len(missing), 6)]
     new_rows: list[tuple[str, str, str]] = []
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:

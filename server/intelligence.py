@@ -48,6 +48,29 @@ HANDLE_ZH = {
     "@KobeissiLetter": "Kobeissi宏观",
     "@elonmusk": "马斯克",
     "@sama": "奥特曼",
+    "@OpenAI": "OpenAI官方",
+    "@DarioAmodei": "阿莫迪(Anthropic)",
+    "@AnthropicAI": "Anthropic官方",
+    "@satyanadella": "纳德拉(微软)",
+    "@sundarpichai": "皮查伊(谷歌)",
+    "@SemiAnalysis_": "SemiAnalysis",
+    "@dylan522p": "Dylan Patel",
+    "@jukan05": "Jukan半导体",
+    "@trendforce": "TrendForce集邦",
+    "@QihongF44102": "AI产业挖掘",
+    "@theo": "Theo(AI工程)",
+    "@GavinSBaker": "Gavin Baker",
+    "@citrini": "Citrini研究",
+    "@MapleLeafCap": "Jason Kam",
+    "@BillAckman": "阿克曼",
+    "@wallstengine": "华尔街引擎",
+    "@GlobalMktObserv": "全球市场观察",
+    "@biancoresearch": "Jim Bianco",
+    "@elerianm": "埃里安",
+    "@jasonfurman": "Jason Furman",
+    "@charliebilello": "Bilello策略",
+    "@markgurman": "Gurman(彭博)",
+    "@TrumpDailyPosts": "特朗普动态速递",
     "@WhiteHouse": "美国白宫",
 }
 
@@ -83,10 +106,17 @@ VIP_RULES: list[tuple[str, str, re.Pattern[str]]] = [
 
 DIRECT_VIP_HANDLES: dict[str, tuple[str, str]] = {
     "@realDonaldTrump": ("特朗普", "politics"),
+    "@TrumpDailyPosts": ("特朗普", "politics"),
+    "@WhiteHouse": ("特朗普", "politics"),
     "@elonmusk": ("马斯克", "tech"),
     "@sama": ("奥特曼", "tech"),
+    "@DarioAmodei": ("阿莫迪(Anthropic)", "tech"),
+    "@satyanadella": ("纳德拉", "tech"),
+    "@sundarpichai": ("皮查伊/谷歌", "tech"),
+    "@GavinSBaker": ("Gavin Baker(买方)", "finance"),
+    "@BillAckman": ("阿克曼", "finance"),
+    "@elerianm": ("埃里安(安联)", "finance"),
     "@FederalReserve": ("美联储官员", "finance"),
-    "@WhiteHouse": ("特朗普", "politics"),
 }
 
 
@@ -249,24 +279,87 @@ def _mkt_raw_text(m: dict[str, Any]) -> str:
     return f"{m.get('eventTitleEn') or m.get('eventTitle', '')} {m.get('questionEn') or m.get('question', '')}"
 
 
+CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+AGGREGATOR_HANDLES = {
+    "@wallstengine", "@KobeissiLetter", "@GlobalMktObserv", "@DeItaone",
+    "@unusual_whales", "@FinancialJuice", "@zerohedge", "@TrumpDailyPosts",
+    "@TechTitans", "@AIExclusives", "@FinanceTitans", "@PoliticalLeaders",
+}
+
+
+def _dedup_fingerprint(raw: str) -> tuple[str, set[str]]:
+    """Build normalized fingerprint + rich English/CJK token set for cross-source duplicate elimination."""
+    s = re.sub(r"https?://\S+", " ", raw or "")
+    s = re.sub(r"（评\s*@[^）]+）", " ", s)
+    s = re.sub(r"^(\s*(?:🚨|⚡|🔴|【突发】|【最新】|【快讯】|【独家】|BREAKING NEWS|BREAKING|JUST IN|ALERT|URGENT|SCOOP|NEW|\*+)\s*[:：\-—]?\s*)+", "", s, flags=re.I)
+    s = re.sub(r"(\d),(\d{3})\b", r"\1\2", s)
+    norm_head = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", s.lower())[:68]
+
+    toks = tokenize(s)
+    cjk_chars = "".join(CJK_CHAR_RE.findall(s))
+    if len(cjk_chars) >= 6:
+        for i in range(len(cjk_chars) - 1):
+            toks.add(f"zh_{cjk_chars[i:i+2]}")
+    return norm_head, toks
+
+
+def _is_better_lead(cand: dict[str, Any], cur_lead: dict[str, Any]) -> bool:
+    tier_rank = {"T0": 3, "T1": 2, "T2": 1}
+    c_rank = tier_rank.get(cand.get("tier", "T1"), 2)
+    l_rank = tier_rank.get(cur_lead.get("tier", "T1"), 2)
+    # Prefer original / deep-research handle over secondary headline aggregators
+    c_orig = 0 if cand.get("handle") in AGGREGATOR_HANDLES else 1
+    l_orig = 0 if cur_lead.get("handle") in AGGREGATOR_HANDLES else 1
+    if (c_rank, c_orig) != (l_rank, l_orig):
+        return (c_rank, c_orig) > (l_rank, l_orig)
+    return len(cand.get("text") or "") > len(cur_lead.get("text") or "") + 25
+
+
 def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Cluster near-duplicate / multi-source breaking posts within a 4-hour window."""
+    """Cluster duplicate & multi-source posts across a 12-hour window using exact prefix, Jaccard, containment & CJK bigrams."""
     mkt_tokens = {m["id"]: tokenize(_mkt_raw_text(m)) for m in markets}
-    # Process oldest -> newest so first reporter is captured accurately, then sort clusters newest first
     chron = sorted(posts, key=lambda p: p.get("createdTs", 0))
     clusters: list[dict[str, Any]] = []
 
     for p in chron:
-        toks = tokenize(p.get("textEn") or p.get("text", ""))
+        raw_en = p.get("textEn") or p.get("text", "")
+        norm_fp, d_toks = _dedup_fingerprint(raw_en)
+        m_toks = tokenize(raw_en)
+        if not d_toks and not norm_fp:
+            continue
+
         matched_cluster = None
-        for c in reversed(clusters[-80:]):
-            if abs(p["createdTs"] - c["latestTs"]) > 4 * 3600:
+        for c in reversed(clusters[-160:]):
+            dt = abs(p["createdTs"] - c["latestTs"])
+            if dt > 12 * 3600:
                 continue
-            inter = toks & c["_tokens"]
-            sim = similarity(toks, c["_tokens"])
-            if sim >= 0.34 or (len(inter) >= 3 and sim >= 0.22):
+
+            # 1. Exact or near-exact normalized headline/prefix match (e.g. @TrumpDailyPosts vs @realDonaldTrump, wire reposts)
+            if len(norm_fp) >= 24 and norm_fp == c["_norm_fp"]:
                 matched_cluster = c
                 break
+            if len(norm_fp) >= 32 and len(c["_norm_fp"]) >= 32 and (norm_fp[:32] == c["_norm_fp"][:32]):
+                matched_cluster = c
+                break
+
+            # 2. Token Jaccard & Asymmetric Containment (short breaking flash vs detailed scoop)
+            inter = d_toks & c["_dtokens"]
+            n_inter = len(inter)
+            if n_inter >= 2:
+                sim = n_inter / max(1, len(d_toks | c["_dtokens"]))
+                min_sz = min(len(d_toks), len(c["_dtokens"]))
+                containment = n_inter / max(1, min_sz)
+
+                if sim >= 0.29 or (n_inter >= 3 and sim >= 0.18):
+                    matched_cluster = c
+                    break
+                if min_sz >= 4 and n_inter >= 3 and containment >= 0.56 and dt <= 6 * 3600:
+                    matched_cluster = c
+                    break
+                # Tighter merge when same author posts rapid follow-up on exact same topic within 90m
+                if p["handle"] in c["_handles"] and dt <= 5400 and n_inter >= 3 and sim >= 0.16:
+                    matched_cluster = c
+                    break
 
         if matched_cluster is None:
             clusters.append({
@@ -292,19 +385,23 @@ def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]
                     "url": p["url"],
                 }],
                 "_handles": {p["handle"]},
-                "_tokens": set(toks),
+                "_tokens": set(m_toks),
+                "_dtokens": set(d_toks),
+                "_norm_fp": norm_fp,
             })
         else:
-            matched_cluster["latestTs"] = max(matched_cluster["latestTs"], p["createdTs"])
-            matched_cluster["latestIso"] = p["createdIso"] if p["createdTs"] >= matched_cluster["latestTs"] else matched_cluster["latestIso"]
-            matched_cluster["_tokens"] |= toks
+            if p["createdTs"] >= matched_cluster["latestTs"]:
+                matched_cluster["latestTs"] = p["createdTs"]
+                matched_cluster["latestIso"] = p["createdIso"]
+            matched_cluster["_tokens"] |= m_toks
+            # Keep _dtokens anchored to first 28 core tokens so cluster doesn't snowball into unrelated topics
+            if len(matched_cluster["_dtokens"]) < 28:
+                matched_cluster["_dtokens"] |= d_toks
             if p.get("isBreaking"):
                 matched_cluster["isBreaking"] = True
-            if p.get("tier") == "T0":
-                matched_cluster["tier"] = "T0"
+            if _is_better_lead(p, matched_cluster["lead"]):
                 matched_cluster["lead"] = p
-            elif matched_cluster["lead"].get("tier") == "T2" and p.get("tier") == "T1":
-                matched_cluster["lead"] = p
+                matched_cluster["tier"] = p.get("tier", matched_cluster["tier"])
             for tk in p.get("tickers", []):
                 if tk not in matched_cluster["tickers"] and len(matched_cluster["tickers"]) < 6:
                     matched_cluster["tickers"].append(tk)

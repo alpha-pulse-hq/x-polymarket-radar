@@ -21,7 +21,8 @@ HIGH_IMPACT_VIP_KEYWORDS = re.compile(
 
 T0_SCOOP_HANDLES = {
     "@WSJTech", "@theinformation", "@BBGTech", "@BBGMarkets", "@FTTech", "@NickTimiraos",
-    "@DeItaone", "@berber_jin1", "@MeghanBobrowsky", "@KobeissiLetter",
+    "@DeItaone", "@berber_jin1", "@markgurman", "@SemiAnalysis_", "@dylan522p", "@jukan05",
+    "@GavinSBaker", "@citrini", "@business", "@wallstengine", "@KobeissiLetter",
 }
 T0_SCOOP_TRIGGER_RE = re.compile(
     r"\b(exclusive|scoop|breaking|stalls|falling behind|falls behind|misses|falls short|cuts target|"
@@ -239,7 +240,7 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
     # ------------------------------------------------------------------
     # Rule 3: A2-Tier Heavyweight VIP Market-Moving Statement (<= 35m)
     # ------------------------------------------------------------------
-    top_vips = {"特朗普", "马斯克", "鲍威尔", "美联储官员", "财长贝森特", "黄仁勋", "奥特曼"}
+    top_vips = {"特朗普", "马斯克", "鲍威尔", "美联储官员", "财长贝森特", "黄仁勋", "奥特曼", "阿莫迪(Anthropic)", "纳德拉", "皮查伊/谷歌", "Gavin Baker(买方)", "阿克曼"}
     for c in clusters:
         age_sec = now_ts - int(c.get("latestTs") or 0)
         if age_sec > 35 * 60:
@@ -251,7 +252,8 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         if raw_en.lstrip().startswith("RT @"):
             continue
         is_direct_vip_post = c.get("handle") in ("@realDonaldTrump", "@FederalReserve") or (
-            c.get("handle") in ("@elonmusk", "@sama", "@WhiteHouse") and (HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or CORE_MARKET_ENTITIES_RE.search(raw_en))
+            c.get("handle") in ("@elonmusk", "@sama", "@DarioAmodei", "@satyanadella", "@sundarpichai", "@GavinSBaker", "@BillAckman", "@WhiteHouse")
+            and (HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or CORE_MARKET_ENTITIES_RE.search(raw_en))
         )
         if is_direct_vip_post or HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or int(c.get("resonanceCount") or 1) >= 2:
             dkey = f"A_VIP_{c['id']}"

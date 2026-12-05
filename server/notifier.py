@@ -1,4 +1,11 @@
-"""WeChat (PushPlus / WeCom Bot / ServerChan) smart alert & daily briefing engine with SQLite cooldown deduplication."""
+"""WeChat (PushPlus / WeCom Bot / ServerChan) smart alert & daily briefing engine.
+
+Hardened against duplicate pushes via:
+1. Entity / Topic-level 6-hour cooldown locks (so 6 outlets covering the same OpenAI/Anthropic or Nvidia story only alert ONCE).
+2. Strict live 1-hour odds movement requirement on S-tier resonance (never re-firing stale 24h moves when 1h is flat).
+3. Direct-account-only VIP triggers (excluding secondary media op-eds like MarketWatch/Forbes commentary).
+4. In-cycle key deduplication + 30-minute global minimum push spacing (bypassed only by extreme 1h >= 10% black-swan moves).
+"""
 from __future__ import annotations
 
 import json
@@ -19,22 +26,50 @@ HIGH_IMPACT_VIP_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-T0_SCOOP_HANDLES = {
+# Strictly first-hand scoop & primary institutional handles (excluding noisy secondary aggregators from solo triggers)
+PRIMARY_SCOOP_HANDLES = {
     "@WSJTech", "@theinformation", "@BBGTech", "@BBGMarkets", "@FTTech", "@NickTimiraos",
-    "@DeItaone", "@berber_jin1", "@markgurman", "@SemiAnalysis_", "@dylan522p", "@jukan05",
-    "@GavinSBaker", "@citrini", "@business", "@wallstengine", "@KobeissiLetter",
+    "@berber_jin1", "@markgurman", "@SemiAnalysis_", "@dylan522p", "@jukan05",
+    "@GavinSBaker", "@citrini", "@OpenAI", "@AnthropicAI",
 }
+
+DIRECT_VIP_AUTH_HANDLES = {
+    "@realDonaldTrump", "@FederalReserve", "@elonmusk", "@sama",
+    "@DarioAmodei", "@satyanadella", "@sundarpichai", "@GavinSBaker", "@BillAckman",
+}
+
 T0_SCOOP_TRIGGER_RE = re.compile(
     r"\b(exclusive|scoop|breaking|stalls|falling behind|falls behind|misses|falls short|cuts target|"
-    r"raises|in talks|nears deal|acquisition|merger|ipo|subpoena|antitrust|probe|investigation|"
-    r"ban|export|tariff|rate cut|rate hike|emergency|prepared for a new war|ceasefire|strike|missile)\b",
+    r"in talks to|nears deal|acquisition|merger|ipo|subpoena|antitrust|probe|investigation|"
+    r"chip ban|export control|tariff|rate cut|rate hike|emergency|ceasefire|airstrike|missile)\b",
     re.IGNORECASE,
 )
-CORE_MARKET_ENTITIES_RE = re.compile(
-    r"\b(openai|anthropic|spacex|xai|nvidia|nvda|tsmc|apple|microsoft|meta|google|alphabet|amazon|tesla|"
-    r"broadcom|amd|fed|fomc|powell|treasury|iran|hormuz|israel|ukraine|russia|china|taiwan)\b",
-    re.IGNORECASE,
-)
+
+ENTITY_CANON_LIST: list[tuple[str, re.Pattern[str]]] = [
+    ("openai", re.compile(r"\b(openai|chatgpt|altman)\b", re.I)),
+    ("anthropic", re.compile(r"\b(anthropic|claude|amodei)\b", re.I)),
+    ("nvidia", re.compile(r"\b(nvidia|nvda|jensen huang|b200|b300|gb200|blackwell|rubin)\b", re.I)),
+    ("tsmc_semi", re.compile(r"\b(tsmc|cowos|hbm|hbm3e|hbm4|asml)\b", re.I)),
+    ("elon_tsla", re.compile(r"\b(tesla|tsla|spacex|xai|elon musk)\b", re.I)),
+    ("apple", re.compile(r"\b(apple|aapl|iphone)\b", re.I)),
+    ("msft", re.compile(r"\b(microsoft|msft|nadella)\b", re.I)),
+    ("google", re.compile(r"\b(google|googl|alphabet|gemini|tpu|pichai)\b", re.I)),
+    ("amzn", re.compile(r"\b(amazon|amzn|aws|trainium)\b", re.I)),
+    ("meta", re.compile(r"\b(meta|zuckerberg)\b", re.I)),
+    ("fed", re.compile(r"\b(fed|fomc|powell|waller|rate cut|rate hike|nonfarm|payrolls|cpi|pce)\b", re.I)),
+    ("tariff_trade", re.compile(r"\b(tariff|tariffs|trade war|export control|entity list|bessent|lutnick)\b", re.I)),
+    ("iran_hormuz", re.compile(r"\b(iran|tehran|hormuz|israel|netanyahu)\b", re.I)),
+    ("ru_ua", re.compile(r"\b(russia|ukraine|kremlin|putin|zelensky|zelenskyy)\b", re.I)),
+    ("bitcoin", re.compile(r"\b(bitcoin|btc|crypto)\b", re.I)),
+]
+
+
+def extract_primary_entities(text_en: str) -> list[str]:
+    found: list[str] = []
+    for key, pat in ENTITY_CANON_LIST:
+        if pat.search(text_en or ""):
+            found.append(key)
+    return found
 
 
 def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) -> str:
@@ -42,7 +77,7 @@ def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) ->
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json; charset=utf-8", "User-Agent": "XPolymarketRadar/1.0"},
+        headers={"Content-Type": "application/json; charset=utf-8", "User-Agent": "XPolymarketRadar/2.0"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -68,7 +103,6 @@ def send_wechat_message(title: str, markdown_body: str, cfg: dict[str, Any] | No
     wecom_webhook = creds["wecom_webhook"]
     serverchan_key = creds["serverchan_key"]
 
-    # 1. PushPlus (Personal WeChat Official Account push, supports Markdown & group topic)
     if pushplus_token:
         try:
             body: dict[str, Any] = {
@@ -86,21 +120,16 @@ def send_wechat_message(title: str, markdown_body: str, cfg: dict[str, Any] | No
         except Exception as exc:
             print(f"[notifier] PushPlus error: {type(exc).__name__}")
 
-    # 2. WeCom (Enterprise WeChat Group Webhook Bot)
     if wecom_webhook:
         try:
             _http_post_json(
                 wecom_webhook,
-                {
-                    "msgtype": "markdown",
-                    "markdown": {"content": f"## {title}\n{markdown_body}"},
-                },
+                {"msgtype": "markdown", "markdown": {"content": f"## {title}\n{markdown_body}"}},
             )
             sent_channels.append("WeCom")
         except Exception as exc:
             print(f"[notifier] WeCom error: {type(exc).__name__}")
 
-    # 3. ServerChan (Turbo / SCT Personal WeChat push)
     if serverchan_key:
         try:
             form = urllib.parse.urlencode({"title": title[:95], "desp": markdown_body}).encode("utf-8")
@@ -121,10 +150,7 @@ def send_wechat_message(title: str, markdown_body: str, cfg: dict[str, Any] | No
 
 def has_wechat_credentials(cfg: dict[str, Any] | None = None) -> bool:
     creds = _resolve_creds(cfg)
-    return any(
-        bool(creds[k])
-        for k in ("pushplus_token", "wecom_webhook", "serverchan_key")
-    )
+    return any(bool(creds[k]) for k in ("pushplus_token", "wecom_webhook", "serverchan_key"))
 
 
 def send_test_wechat_card(state: dict[str, Any], cfg: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -139,9 +165,9 @@ def send_test_wechat_card(state: dict[str, Any], cfg: dict[str, Any] | None = No
     md = "\n".join([
         "✅ **你的 X & Polymarket 跨市场雷达微信提醒已测试成功！**",
         "",
-        "触发标准（带 4 小时同主题防刷屏冷却）：",
-        "- **🔴 S级·实锤共振**：T0 一手源突发报道 + 高流动性盘口赔率同步异动 (`1h ≥ 4%`)",
-        "- **🟠 A级·聪明钱抢跑 / 重磅发声**：主流盘口 `1h 突变 ≥ 7%`，或特朗普/马斯克/鲍威尔/黄仁勋重磅表态",
+        "防重复降噪标准（6小时同主体/同盘口静音冷却 + 30分钟全局防打扰）：",
+        "- **🔴 S级·实锤共振**：近 60m 硬核快讯 + 高流动性盘口 **近 1h 赔率真金白银跳变 ≥ 4%**",
+        "- **🟠 A级·聪明钱抢跑 / 一手重磅**：主流盘口 `1h 突变 ≥ 6.5%`，或核心人物本人原帖 / T0 媒体首发独家",
         "- **🌅 每日早报**：每天早上 `07:30` 自动汇总美股盘后重估主线",
         "",
         sample_line,
@@ -153,7 +179,7 @@ def send_test_wechat_card(state: dict[str, Any], cfg: dict[str, Any] | None = No
 
 
 def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Evaluate S/A-tier market events + 07:30 daily briefing, enforce 4h cooldown, and push to WeChat."""
+    """Evaluate high-conviction S/A-tier market events + 07:30 daily briefing with strict entity-level dedup."""
     if not has_wechat_credentials(cfg):
         return {"enabled": False, "sent": False, "reason": "no_wechat_secret_configured"}
 
@@ -168,15 +194,26 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
     mkt_by_id = {m["id"]: m for m in markets}
 
     triggered: list[dict[str, Any]] = []
+    seen_cycle_keys: set[str] = set()
+    max_abs_1h = 0.0
+
+    def add_candidate(item: dict[str, Any]) -> None:
+        all_keys = [item["key"], *item.get("extra_locks", [])]
+        if any(k in seen_cycle_keys for k in all_keys):
+            return
+        for k in all_keys:
+            seen_cycle_keys.add(k)
+        triggered.append(item)
 
     # ------------------------------------------------------------------
-    # Rule 1: S-Tier Cross-Verified Resonance (Fresh news <= 90m + liquid odds jump)
+    # Rule 1: S-Tier Cross-Verified Resonance
+    # MUST have fresh buy-side news (<= 60m) AND an ACTUAL 1-hour live odds jump (|chg1h| >= 4.0%)!
     # ------------------------------------------------------------------
     for c in clusters:
-        age_sec = now_ts - int(c.get("latestTs") or 0)
-        if age_sec > 90 * 60:
+        if not c.get("isBuySide", True):
             continue
-        if c.get("handle") == "@Polymarket" and int(c.get("resonanceCount") or 1) < 2:
+        age_sec = now_ts - int(c.get("latestTs") or 0)
+        if age_sec > 60 * 60:
             continue
         lm = c.get("linkedMarket")
         if not lm:
@@ -189,121 +226,151 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         c1h = float(full_m.get("chg1h") or 0)
         c24 = float(full_m.get("chg24h") or 0)
 
-        if (vol >= 15000 or liq >= 35000) and (abs(c1h) >= 3.5 or abs(c24) >= 9.5):
+        # Require live 1-hour repricing >= 4.0% (never fire on stale 24h changes when 1h is flat!)
+        if (vol >= 20000 or liq >= 40000) and abs(c1h) >= 4.0:
             fam = full_m.get("topicFamily", full_m["id"])
-            dkey = f"S_RES_{fam}"
-            if not store.was_recently_notified(dkey, cooldown_sec=4 * 3600, current_prob=full_m["prob"]):
-                bask_str = " / ".join(
-                    f"{a['id']} {(a.get('changePct') or 0):+.2f}%"
-                    for a in (full_m.get("impliedAssets") or [])[:2]
-                    if a.get("changePct") is not None
-                )
-                triggered.append({
-                    "key": dkey,
-                    "level": "S",
-                    "prob": full_m["prob"],
-                    "headline": f"🔴【S级·推文×赔率共振】{full_m['question']}",
-                    "body": (
-                        f"- **盘口定价**：现报 **{full_m['prob']}%**（1h `{c1h:+.1f}%` / 24h `{c24:+.1f}%` · 24h量 `${vol:,.0f}`）\n"
-                        f"- **触发消息**：{c['handle']} — {c['text'][:140]}\n"
-                        + (f"- **敏感标的**：{bask_str} {full_m.get('signalHint', '')}\n" if bask_str else "")
-                        + f"- [↗ 直达盘口]({full_m['url']}) ｜ [↗ 查看报道原文]({c['url']})"
-                    ),
-                })
+            dkey = f"MKT_LOCK_{fam}"
+            ents = extract_primary_entities(f"{full_m.get('questionEn', '')} {c.get('textEn', '')}")
+            ent_locks = [f"ENT_LOCK_{e}" for e in ents[:2]]
+            if store.was_recently_notified(dkey, cooldown_sec=6 * 3600, current_prob=full_m["prob"]):
+                continue
+            if ent_locks and all(store.was_recently_notified(ek, cooldown_sec=4 * 3600) for ek in ent_locks):
+                continue
+
+            max_abs_1h = max(max_abs_1h, abs(c1h))
+            bask_str = " / ".join(
+                f"{a['id']} {(a.get('changePct') or 0):+.2f}%"
+                for a in (full_m.get("impliedAssets") or [])[:2]
+                if a.get("changePct") is not None
+            )
+            add_candidate({
+                "key": dkey,
+                "extra_locks": ent_locks,
+                "level": "S",
+                "prob": full_m["prob"],
+                "headline": f"🔴【S级·推文×赔率共振】{full_m['question']}",
+                "body": (
+                    f"- **盘口定价**：现报 **{full_m['prob']}%**（1h **`{c1h:+.1f}%`** / 24h `{c24:+.1f}%` · 24h量 `${vol:,.0f}`）\n"
+                    f"- **触发消息**：{c['handle']} — {c['text'][:145]}\n"
+                    + (f"- **敏感标的**：{bask_str} {full_m.get('signalHint', '')}\n" if bask_str else "")
+                    + f"- [↗ 直达盘口]({full_m['url']}) ｜ [↗ 查看报道原文]({c['url']})"
+                ),
+            })
 
     # ------------------------------------------------------------------
-    # Rule 2: A1-Tier Smart-Money Odds Spike (Liquid market, 1h jump >= 6%)
+    # Rule 2: A1-Tier Smart-Money Odds Spike (Liquid market, 1h jump >= 6.5%)
     # ------------------------------------------------------------------
     for m in markets:
         vol = float(m.get("vol24h") or 0)
         liq = float(m.get("liquidity") or 0)
         c1h = float(m.get("chg1h") or 0)
-        if (vol >= 35000 or liq >= 60000) and abs(c1h) >= 6.0:
+        if (vol >= 40000 or liq >= 70000) and abs(c1h) >= 6.5:
             fam = m.get("topicFamily", m["id"])
-            dkey = f"A_SPIKE_{fam}"
-            if any(t["key"].endswith(fam) for t in triggered):
+            dkey = f"MKT_LOCK_{fam}"
+            if store.was_recently_notified(dkey, cooldown_sec=6 * 3600, current_prob=m["prob"]):
                 continue
-            if not store.was_recently_notified(dkey, cooldown_sec=4 * 3600, current_prob=m["prob"]):
-                dir_word = "暴涨" if c1h > 0 else "跳水"
-                triggered.append({
-                    "key": dkey,
-                    "level": "A",
-                    "prob": m["prob"],
-                    "headline": f"🟠【A级·聪明钱1h{dir_word}】{m['question']}",
-                    "body": (
-                        f"- **盘口异动**：现报 **{m['prob']}%**（1h **`{c1h:+.1f}%`** / 24h `{m['chg24h']:+.1f}%` · 24h量 `${vol:,.0f}`）\n"
-                        + (f"- **策略提示**：{m['signalHint']}\n" if m.get("signalHint") else "")
-                        + f"- [↗ 查看 Polymarket 盘口]({m['url']})"
-                    ),
-                })
+            max_abs_1h = max(max_abs_1h, abs(c1h))
+            dir_word = "暴涨" if c1h > 0 else "跳水"
+            add_candidate({
+                "key": dkey,
+                "extra_locks": [],
+                "level": "A",
+                "prob": m["prob"],
+                "headline": f"🟠【A级·聪明钱1h{dir_word}】{m['question']}",
+                "body": (
+                    f"- **盘口异动**：现报 **{m['prob']}%**（1h **`{c1h:+.1f}%`** / 24h `{m['chg24h']:+.1f}%` · 24h量 `${vol:,.0f}`）\n"
+                    + (f"- **策略提示**：{m['signalHint']}\n" if m.get("signalHint") else "")
+                    + f"- [↗ 查看 Polymarket 盘口]({m['url']})"
+                ),
+            })
 
     # ------------------------------------------------------------------
-    # Rule 3: A2-Tier Heavyweight VIP Market-Moving Statement (<= 35m)
+    # Rule 3A: Direct First-Hand VIP Market-Moving Post (<= 30m, ONLY genuine direct accounts, NO media commentary!)
     # ------------------------------------------------------------------
-    top_vips = {"特朗普", "马斯克", "鲍威尔", "美联储官员", "财长贝森特", "黄仁勋", "奥特曼", "阿莫迪(Anthropic)", "纳德拉", "皮查伊/谷歌", "Gavin Baker(买方)", "阿克曼"}
     for c in clusters:
-        age_sec = now_ts - int(c.get("latestTs") or 0)
-        if age_sec > 35 * 60:
+        if not c.get("isBuySide", True) or int(c.get("catalystScore") or 50) < 56:
             continue
-        vip_names = [v["name"] for v in (c.get("vips") or []) if v.get("name") in top_vips]
-        if not vip_names:
+        age_sec = now_ts - int(c.get("latestTs") or 0)
+        if age_sec > 30 * 60:
+            continue
+        handle = c.get("handle", "")
+        if handle not in DIRECT_VIP_AUTH_HANDLES:
             continue
         raw_en = c.get("textEn") or c.get("text") or ""
-        if raw_en.lstrip().startswith("RT @"):
+        if raw_en.lstrip().startswith("RT @") or "（评 @" in (c.get("text") or ""):
             continue
-        is_direct_vip_post = c.get("handle") in ("@realDonaldTrump", "@FederalReserve") or (
-            c.get("handle") in ("@elonmusk", "@sama", "@DarioAmodei", "@satyanadella", "@sundarpichai", "@GavinSBaker", "@BillAckman", "@WhiteHouse")
-            and (HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or CORE_MARKET_ENTITIES_RE.search(raw_en))
-        )
-        if is_direct_vip_post or HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or int(c.get("resonanceCount") or 1) >= 2:
-            dkey = f"A_VIP_{c['id']}"
-            if not store.was_recently_notified(dkey, cooldown_sec=6 * 3600):
-                lm = c.get("linkedMarket")
-                lm_line = f"\n- **关联盘口**：[{lm['question']}]({lm['url']}) 现报 **{lm['prob']}%** (`1h {lm['chg1h']:+.1f}%`)" if lm else ""
-                triggered.append({
-                    "key": dkey,
-                    "level": "A",
-                    "prob": None,
-                    "headline": f"🎙️【重磅人物发声 · {'/'.join(vip_names)}】",
-                    "body": f"- **快讯内容**：{c['text'][:165]}{lm_line}\n- [↗ 查看原文链接]({c['url']})",
-                })
+        ents = extract_primary_entities(raw_en)
+        if not (HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or (ents and int(c.get("catalystScore") or 0) >= 64)):
+            continue
+
+        vip_names = [v["name"] for v in (c.get("vips") or [])] or [handle]
+        vip_lock = f"VIP_LOCK_{vip_names[0]}"
+        ent_locks = [f"ENT_LOCK_{e}" for e in ents[:2]]
+        if store.was_recently_notified(vip_lock, cooldown_sec=6 * 3600):
+            continue
+        if ent_locks and all(store.was_recently_notified(ek, cooldown_sec=4 * 3600) for ek in ent_locks):
+            continue
+
+        lm = c.get("linkedMarket")
+        lm_line = f"\n- **关联盘口**：[{lm['question']}]({lm['url']}) 现报 **{lm['prob']}%** (`1h {lm['chg1h']:+.1f}%`)" if lm else ""
+        add_candidate({
+            "key": vip_lock,
+            "extra_locks": ent_locks,
+            "level": "A",
+            "prob": None,
+            "headline": f"🎙️【核心人物一手原帖 · {'/'.join(vip_names[:2])}】",
+            "body": f"- **原帖内容**：{c['text'][:165]}{lm_line}\n- [↗ 查看原帖]({c['url']})",
+        })
 
     # ------------------------------------------------------------------
-    # Rule 3B: A3-Tier T0 First-Hand Exclusive Scoop / Multi-Wire Flash (<= 35m)
+    # Rule 3B: Primary T0 Exclusive Scoop / >=3-Source Confirmed Flash (<= 30m, locked by Entity for 5h!)
     # ------------------------------------------------------------------
     for c in clusters:
-        age_sec = now_ts - int(c.get("latestTs") or 0)
-        if age_sec > 35 * 60:
+        if not c.get("isBuySide", True) or int(c.get("catalystScore") or 0) < 62:
             continue
-        dkey = f"A_SCOOP_{c['id']}"
-        if any(t["key"].endswith(c["id"]) for t in triggered):
+        age_sec = now_ts - int(c.get("latestTs") or 0)
+        if age_sec > 30 * 60:
             continue
         raw_en = c.get("textEn") or c.get("text") or ""
         handle = c.get("handle", "")
         res_cnt = int(c.get("resonanceCount") or 1)
-        is_t0_scoop = (handle in T0_SCOOP_HANDLES and T0_SCOOP_TRIGGER_RE.search(raw_en) and CORE_MARKET_ENTITIES_RE.search(raw_en))
-        is_multi_wire = (res_cnt >= 3 and CORE_MARKET_ENTITIES_RE.search(raw_en) and (c.get("isBreaking") or T0_SCOOP_TRIGGER_RE.search(raw_en)))
-        if is_t0_scoop or is_multi_wire:
-            if not store.was_recently_notified(dkey, cooldown_sec=6 * 3600):
-                lm = c.get("linkedMarket")
-                lm_line = f"\n- **关联盘口**：[{lm['question']}]({lm['url']}) 现报 **{lm['prob']}%** (`1h {lm['chg1h']:+.1f}%`)" if lm else ""
-                badge_txt = f"🚨【T0一手独家 · {handle}】" if is_t0_scoop else f"🚨【{res_cnt}源突发刷屏共振】"
-                triggered.append({
-                    "key": dkey,
-                    "level": "A",
-                    "prob": None,
-                    "headline": badge_txt,
-                    "body": f"- **核心内容**：{c['text'][:175]}{lm_line}\n- [↗ 查看一手原文]({c['url']})",
-                })
+        ents = extract_primary_entities(raw_en)
+        if not ents:
+            continue
+
+        is_t0_scoop = handle in PRIMARY_SCOOP_HANDLES and bool(T0_SCOOP_TRIGGER_RE.search(raw_en))
+        is_multi_wire = res_cnt >= 3 and bool(T0_SCOOP_TRIGGER_RE.search(raw_en) or c.get("isBreaking"))
+        if not (is_t0_scoop or is_multi_wire):
+            continue
+
+        ent_locks = [f"ENT_LOCK_{e}" for e in ents[:2]]
+        # If ANY primary entity in this story was already pushed in the last 5 hours, suppress follow-up media echoes!
+        if any(store.was_recently_notified(ek, cooldown_sec=5 * 3600) for ek in ent_locks):
+            continue
+
+        lm = c.get("linkedMarket")
+        lm_line = f"\n- **关联盘口**：[{lm['question']}]({lm['url']}) 现报 **{lm['prob']}%** (`1h {lm['chg1h']:+.1f}%`)" if lm else ""
+        badge_txt = f"🚨【T0一手独家 · {handle}】" if is_t0_scoop else f"🚨【{res_cnt}源实锤刷屏】"
+        add_candidate({
+            "key": ent_locks[0],
+            "extra_locks": ent_locks[1:],
+            "level": "A",
+            "prob": None,
+            "headline": badge_txt,
+            "body": f"- **核心内容**：{c['text'][:175]}{lm_line}\n- [↗ 查看一手原文]({c['url']})",
+        })
 
     sent_types: list[str] = []
 
-    # Consolidate up to 3 S/A alerts into ONE single WeChat push to avoid buzzing multiple times
-    if triggered:
-        top_items = triggered[:3]
-        lead_title = top_items[0]["headline"].replace("🔴", "").replace("🟠", "").replace("🎙️", "").strip()
+    # Global Rate Guard: enforce at least 30 minutes between WeChat alert pushes (unless 1h odds jumped >= 10% black swan!)
+    last_push_ts = store.last_alert_push_ts() if hasattr(store, "last_alert_push_ts") else 0
+    in_global_quiet = (last_push_ts > 0) and ((now_ts - last_push_ts) < 1800) and (max_abs_1h < 10.0)
+
+    if triggered and not in_global_quiet:
+        top_items = triggered[:2]
+        lead_title = re.sub(r"^[🔴🟠🎙️🚨⚡\s]+", "", top_items[0]["headline"]).strip()
         if len(top_items) > 1:
-            lead_title = f"⚡ {len(top_items)}条跨市场重大异动：{lead_title[:36]}"
+            lead_title = f"⚡ {len(top_items)}条硬核异动：{lead_title[:36]}"
         md_parts = [
             f"> ⏰ 北京时间 `{now_dt.strftime('%m-%d %H:%M')}` ｜ [👉 打开实时雷达完整表盘]({DASHBOARD_URL})",
             "",
@@ -316,7 +383,8 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         if chans:
             for item in top_items:
                 store.record_notification(item["key"], item["level"], item["headline"], item.get("prob"))
-            # Mark welcome card as already satisfied once a live alert succeeds so user isn't sent a redundant welcome card 5m later
+                for ek in item.get("extra_locks", []):
+                    store.record_notification(ek, item["level"], item["headline"], None)
             store.record_notification("WELCOME_BIND_OK_V1", "WELCOME", "Auto-satisfied by live alert", None)
             sent_types.append(f"alerts({len(top_items)})")
 
@@ -357,31 +425,4 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
             store.record_notification(brief_key, "BRIEF", f"Morning brief {today_cn}", None)
             sent_types.append("morning_brief")
 
-    # ------------------------------------------------------------------
-    # Rule 5: One-Time Welcome Test Card on First Secret Binding!
-    # ------------------------------------------------------------------
-    welcome_key = "WELCOME_BIND_OK_V1"
-    if not sent_types and not store.was_recently_notified(welcome_key, cooldown_sec=365 * 86400):
-        top_m = markets[0] if markets else None
-        sample_line = (
-            f"- **当前头号活跃盘口**：[{top_m['question']}]({top_m['url']}) — 现报 **{top_m['prob']}%** (`24h {top_m['chg24h']:+.1f}%`)"
-            if top_m else ""
-        )
-        welcome_md = "\n".join([
-            "✅ **你的 X & Polymarket 跨市场雷达微信提醒已成功激活！**",
-            "",
-            "后续系统将在云端 24 小时自动值守（电脑关机照常运行），仅在以下高价值时刻推送，绝不刷屏：",
-            "1. **🔴 S级·实锤共振**：T0 一手源突发报道 + 高流动性盘口赔率同步异动 (`1h ≥ 4%`)",
-            "2. **🟠 A级·聪明钱抢跑 / 核心人物发声**：主流盘口 `1h 突变 ≥ 7%`，或特朗普/马斯克/鲍威尔/黄仁勋重磅表态",
-            "3. **🌅 每日早报**：每天早上 `07:30` 左右自动发送美股盘后定价重估早报",
-            "",
-            sample_line,
-            "",
-            f"👉 [点击随时打开你的实时雷达网页]({DASHBOARD_URL})",
-        ])
-        chans = send_wechat_message("✅ X & Polymarket 雷达微信提醒已接通", welcome_md, cfg=cfg)
-        if chans:
-            store.record_notification(welcome_key, "WELCOME", "Welcome test", None)
-            sent_types.append("welcome_test")
-
-    return {"enabled": True, "sent": bool(sent_types), "types": sent_types}
+    return {"enabled": True, "sent": bool(sent_types), "types": sent_types, "throttled": in_global_quiet}

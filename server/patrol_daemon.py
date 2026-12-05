@@ -1,5 +1,5 @@
 """Continuous lightweight cloud patrol daemon for 5-minute WeChat S/A-tier alerts, 07:30 daily briefing,
-and real-time `live-data` JSON feed publishing for the public web dashboard (zero extra API cost).
+real-time `live-data` JSON feed publishing, and strongly-consistent `sent-ledger.json` dedup persistence.
 """
 from __future__ import annotations
 
@@ -28,6 +28,30 @@ def now_cn_str() -> str:
     return datetime.now(TZ_CN).strftime("%Y-%m-%d %H:%M:%S CST")
 
 
+def restore_sent_ledger_from_git() -> int:
+    """Fetch strongly-consistent sent-ledger.json directly from origin/live-data (0s CDN lag) so restarts never re-send."""
+    try:
+        subprocess.check_call(
+            ["git", "fetch", "--depth=1", "origin", "live-data"],
+            cwd=str(PROJECT_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        raw = subprocess.check_output(
+            ["git", "show", "FETCH_HEAD:sent-ledger.json"],
+            cwd=str(PROJECT_ROOT),
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        ).decode("utf-8", errors="replace")
+        ledger_obj = json.loads(raw)
+        if isinstance(ledger_obj, dict):
+            return STORE.import_sent_notifications(ledger_obj)
+    except Exception:
+        pass
+    return 0
+
+
 def build_sanitized_public_json(raw_state: dict[str, Any], notify_res: dict[str, Any]) -> str:
     public_data = {
         "fetchedAt": raw_state.get("fetchedAt"),
@@ -35,6 +59,7 @@ def build_sanitized_public_json(raw_state: dict[str, Any], notify_res: dict[str,
             "configured": bool(notify_res.get("enabled")),
             "lastRunSent": bool(notify_res.get("sent")),
             "lastRunTypes": notify_res.get("types", []),
+            "throttled": bool(notify_res.get("throttled")),
         },
         "categories": raw_state.get("categories"),
         "nearCatalysts": raw_state.get("nearCatalysts", []),
@@ -55,30 +80,48 @@ def build_sanitized_public_json(raw_state: dict[str, Any], notify_res: dict[str,
     return json.dumps(public_data, ensure_ascii=False)
 
 
-def publish_live_data_branch(json_str: str) -> bool:
-    """Push sanitized radar-data.json to orphan `live-data` branch via pure git plumbing (0 working-tree touch)."""
+def build_sanitized_ledger_json() -> str:
+    raw_map = STORE.export_sent_notifications(max_age_sec=3 * 86400)
+    # Strip titles in public git ledger — store only opaque dedup_key, level, prob, and unix timestamp!
+    clean_map = {
+        k: {"level": v.get("level", "A"), "prob": v.get("prob"), "ts": v.get("ts", 0)}
+        for k, v in raw_map.items()
+    }
+    return json.dumps(clean_map, ensure_ascii=False, indent=2)
+
+
+def _git_hash_str(content: str) -> str:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as tf:
+        tf.write(content)
+        tmp_path = tf.name
+    try:
+        return subprocess.check_output(
+            ["git", "hash-object", "-w", tmp_path],
+            cwd=str(PROJECT_ROOT),
+            text=True,
+        ).strip()
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def publish_live_data_branch(radar_json_str: str, ledger_json_str: str | None = None) -> bool:
+    """Atomically push radar-data.json + sent-ledger.json to orphan `live-data` branch via pure git plumbing."""
     if os.environ.get("PUBLISH_LIVE_DATA_BRANCH") != "1":
         return False
     try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as tf:
-            tf.write(json_str)
-            tmp_path = tf.name
-        try:
-            blob_sha = subprocess.check_output(
-                ["git", "hash-object", "-w", tmp_path],
-                cwd=str(PROJECT_ROOT),
-                text=True,
-            ).strip()
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+        radar_sha = _git_hash_str(radar_json_str)
+        ledger_sha = _git_hash_str(ledger_json_str or build_sanitized_ledger_json())
 
-        tree_input = f"100644 blob {blob_sha}\tradar-data.json\n".encode("utf-8")
+        tree_lines = (
+            f"100644 blob {radar_sha}\tradar-data.json\n"
+            f"100644 blob {ledger_sha}\tsent-ledger.json\n"
+        ).encode("utf-8")
         tree_sha = subprocess.check_output(
             ["git", "mktree"],
-            input=tree_input,
+            input=tree_lines,
             cwd=str(PROJECT_ROOT),
         ).decode("utf-8").strip()
 
@@ -111,9 +154,10 @@ def publish_live_data_branch(json_str: str) -> bool:
 def run_patrol(iterations: int, interval_sec: int) -> int:
     creds_ok = has_wechat_credentials()
     pub_live = os.environ.get("PUBLISH_LIVE_DATA_BRANCH") == "1"
+    restored_n = restore_sent_ledger_from_git()
     print(
         f"[{now_cn_str()}] Starting Cloud Radar Patrol: iterations={iterations}, "
-        f"interval={interval_sec}s, wechat_secret={creds_ok}, publish_live_json={pub_live}",
+        f"interval={interval_sec}s, wechat_secret={creds_ok}, restored_ledger_keys={restored_n}",
         flush=True,
     )
 
@@ -121,17 +165,20 @@ def run_patrol(iterations: int, interval_sec: int) -> int:
     for idx in range(1, total + 1):
         t0 = time.time()
         try:
+            # Refresh ledger right before evaluating in case another job/manual test ran
+            restore_sent_ledger_from_git()
             state = collect_and_build_state(force_refresh=True)
             res = evaluate_and_notify(state, STORE) if creds_ok else {"enabled": False, "sent": False, "types": []}
             pushed_json = False
             if pub_live:
                 j_str = build_sanitized_public_json(state, res)
-                pushed_json = publish_live_data_branch(j_str)
+                l_str = build_sanitized_ledger_json()
+                pushed_json = publish_live_data_branch(j_str, l_str)
             print(
                 f"[{now_cn_str()}] Tick {idx}/{total}: "
                 f"markets={len(state.get('markets', []))} "
                 f"clusters={len(state.get('clusters', []))} "
-                f"live_json_pushed={pushed_json} "
+                f"live_synced={pushed_json} "
                 f"notify={res}",
                 flush=True,
             )

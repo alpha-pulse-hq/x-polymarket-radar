@@ -1026,12 +1026,54 @@ class RadarStore:
                 return False
         return True
 
-    def record_notification(self, dedup_key: str, level: str, title: str, prob: float | None = None) -> None:
+    def record_notification(self, dedup_key: str, level: str, title: str, prob: float | None = None, sent_ts: int | None = None) -> None:
         with DB_LOCK, self._connect() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO sent_notifications (dedup_key, level, title, last_prob, sent_ts) VALUES (?, ?, ?, ?, ?)",
-                (dedup_key, level, title[:180], prob, int(time.time())),
+                (dedup_key, level, title[:180], prob, int(sent_ts or time.time())),
             )
+
+    def export_sent_notifications(self, max_age_sec: int = 7 * 86400) -> dict[str, dict[str, Any]]:
+        cutoff = int(time.time()) - max_age_sec
+        with DB_LOCK, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT dedup_key, level, title, last_prob, sent_ts FROM sent_notifications WHERE sent_ts >= ?",
+                (cutoff,),
+            ).fetchall()
+        return {
+            r["dedup_key"]: {
+                "level": r["level"],
+                "title": r["title"],
+                "prob": r["last_prob"],
+                "ts": int(r["sent_ts"]),
+            }
+            for r in rows
+        }
+
+    def import_sent_notifications(self, mapping: dict[str, dict[str, Any]]) -> int:
+        if not mapping or not isinstance(mapping, dict):
+            return 0
+        count = 0
+        with DB_LOCK, self._connect() as conn:
+            for dkey, val in mapping.items():
+                if not isinstance(val, dict) or not val.get("ts"):
+                    continue
+                cur = conn.execute("SELECT sent_ts FROM sent_notifications WHERE dedup_key = ?", (dkey,)).fetchone()
+                in_ts = int(val["ts"])
+                if not cur or in_ts > int(cur["sent_ts"]):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO sent_notifications (dedup_key, level, title, last_prob, sent_ts) VALUES (?, ?, ?, ?, ?)",
+                        (str(dkey), str(val.get("level") or "A"), str(val.get("title") or "")[:180], val.get("prob"), in_ts),
+                    )
+                    count += 1
+        return count
+
+    def last_alert_push_ts(self) -> int:
+        with DB_LOCK, self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(sent_ts) AS m FROM sent_notifications WHERE level IN ('S', 'A')"
+            ).fetchone()
+        return int(row["m"]) if row and row["m"] else 0
 
     def get_source_last_poll(self, source_id: str) -> int:
         with DB_LOCK, self._connect() as conn:

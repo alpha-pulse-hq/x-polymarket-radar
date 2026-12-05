@@ -75,13 +75,12 @@ def publish_live_data_branch(json_str: str) -> bool:
             except OSError:
                 pass
 
-        tree_input = f"100644 blob {blob_sha}\tradar-data.json\n"
+        tree_input = f"100644 blob {blob_sha}\tradar-data.json\n".encode("utf-8")
         tree_sha = subprocess.check_output(
             ["git", "mktree"],
             input=tree_input,
             cwd=str(PROJECT_ROOT),
-            text=True,
-        ).strip()
+        ).decode("utf-8").strip()
 
         env = dict(os.environ)
         env["GIT_AUTHOR_NAME"] = "radar-bot"

@@ -105,7 +105,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         review = build_review_digest(markets, raw_clusters, anchors, review_hours=r_hours)
 
         # Strip internal _tokens set before JSON serialization
-        clean_clusters = [{k: v for k, v in c.items() if k != "_tokens"} for c in raw_clusters[:200]]
+        clean_clusters = [{k: v for k, v in c.items() if k != "_tokens"} for c in raw_clusters[:260]]
 
         today_cn = datetime.now(TZ_CN).strftime("%Y-%m-%d")
         STORE.save_daily_digest(today_cn, review)

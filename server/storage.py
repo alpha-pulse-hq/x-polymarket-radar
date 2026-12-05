@@ -825,11 +825,18 @@ class RadarStore:
                 ],
             )
 
-    def get_recent_posts(self, hours: float = 48.0, limit: int = 500) -> list[dict[str, Any]]:
+    def get_recent_posts(self, hours: float = 48.0, limit: int = 520) -> list[dict[str, Any]]:
         cutoff = int(time.time() - hours * 3600)
         with DB_LOCK, self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM posts WHERE created_ts >= ? ORDER BY created_ts DESC LIMIT ?",
+                """
+                SELECT * FROM (
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY created_ts DESC) AS rn
+                    FROM posts WHERE created_ts >= ?
+                )
+                WHERE rn <= 16
+                ORDER BY created_ts DESC LIMIT ?
+                """,
                 (cutoff, limit),
             ).fetchall()
         out = []

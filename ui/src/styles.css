@@ -507,10 +507,10 @@ button, select, input, textarea { font: inherit; color: inherit; }
 }
 
 /* X / Wire Feed Row */
-/* Top 2-Hour Market-Moving Catalysts Strip */
+/* Top 2-Hour Market-Moving Catalysts Strip (Light & Dark Theme Adaptive) */
 .xp-top2h-box {
-  background: linear-gradient(180deg, rgba(245, 158, 11, 0.08), rgba(18, 25, 41, 0.96));
-  border: 1px solid rgba(245, 158, 11, 0.34);
+  background: var(--card);
+  border: 1.5px solid rgba(245, 158, 11, 0.45);
   border-radius: 11px;
   padding: 11px 13px;
   margin-bottom: 12px;
@@ -531,9 +531,10 @@ button, select, input, textarea { font: inherit; color: inherit; }
   gap: 9px;
 }
 .xp-top2h-card {
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  border-left: 3px solid #f59e0b;
+  background: var(--elevated);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--warn);
   border-radius: 9px;
   padding: 9px 11px;
   display: flex;
@@ -542,7 +543,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   transition: border-color 0.14s, transform 0.12s;
 }
 .xp-top2h-card:hover {
-  border-color: #60a5fa;
+  border-color: var(--accent);
 }
 
 .xp-post-row {
@@ -668,7 +669,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   transition: color 0.12s;
 }
 .xp-inline-link:hover {
-  color: #60a5fa;
+  color: var(--accent);
   text-decoration: underline;
 }
 .xp-alert-links {

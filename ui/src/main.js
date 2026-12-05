@@ -595,7 +595,7 @@ function renderIntradayHtml() {
     <section class="xp-top2h-box">
       <div class="xp-top2h-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="font-weight:800;font-size:13.2px;color:#fbbf24;">🔥 过去 2 小时最重要消息 (${top2hItems.length})</span>
+          <span style="font-weight:800;font-size:13.2px;color:var(--warn);">🔥 过去 2 小时最重要消息 (${top2hItems.length})</span>
           <span class="xp-badge warn">${esc(top2hObj.windowNote || '买方核心催化剂')}</span>
         </div>
         <span style="font-size:11px;color:var(--muted);">按「一手信源 × 定价因子权重 × 多源共振 × 盘口联动」综合筛选真正能动股价/赔率的硬核信息</span>
@@ -611,7 +611,7 @@ function renderIntradayHtml() {
                   ${c.resonanceCount > 1 ? `<span class="xp-badge warn">×${c.resonanceCount}源共振</span>` : ''}
                   <span style="font-size:11.5px;font-weight:700;">${esc(fmtAuthor(c.handle, c.authorName))}</span>
                 </div>
-                <span style="font-size:11px;color:${c.within2h ? '#34d399' : 'var(--muted)'};font-weight:600;">${fmtAgo(c.latestTs)} (${fmtTime(c.latestIso)})</span>
+                <span style="font-size:11px;color:${c.within2h ? 'var(--up)' : 'var(--muted)'};font-weight:600;">${fmtAgo(c.latestTs)} (${fmtTime(c.latestIso)})</span>
               </div>
               <div class="xp-inline-link" data-ext-url="${esc(c.url)}" title="点击查看一手推文/报道原文" style="font-size:12.5px;line-height:1.45;font-weight:600;">
                 ${renderBiText(c.text, c.textEn)}

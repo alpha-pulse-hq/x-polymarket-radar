@@ -2,8 +2,8 @@ name: Update & Deploy X-Polymarket Radar
 
 on:
   schedule:
-    # Request high-frequency cloud runs (every 5 min) so base snapshot stays fresh even on restricted networks
-    - cron: '*/5 * * * *'
+    # Use clean 20-min slots (avoiding GitHub's heavy */5 penalty); WeChat alerts run separately in wechat-patrol.yml every 5 min!
+    - cron: '12,32,52 * * * *'
   push:
     branches: [main]
   workflow_dispatch:
@@ -53,6 +53,7 @@ jobs:
 
       - name: Fetch live Polymarket + X feeds, translate to Chinese & build static site
         env:
+          SKIP_WECHAT_NOTIFY: '1'
           RADAR_PASSCODE: ${{ vars.RADAR_PASSCODE }}
           TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}

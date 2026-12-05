@@ -62,14 +62,16 @@ PASSCODE_GATE_SNIPPET = """
 def build_site(out_dir: Path | None = None, refresh: bool = True) -> Path:
     raw_state = collect_and_build_state(force_refresh=refresh)
 
-    # Evaluate S/A-tier WeChat alerts & 07:30 morning briefing when secrets are present
-    notify_res: dict[str, object] = {"enabled": False, "sent": False, "types": []}
-    try:
-        notify_res = evaluate_and_notify(raw_state, STORE)
-        if notify_res.get("enabled"):
-            print(f"[WeChat Notifier] sent={notify_res.get('sent')} types={notify_res.get('types')}")
-    except Exception as exc:
-        print(f"[WeChat Notifier] skipped: {type(exc).__name__}")
+    # Evaluate S/A-tier WeChat alerts & 07:30 morning briefing unless handled by dedicated wechat-patrol workflow
+    has_creds = bool(os.environ.get("PUSHPLUS_TOKEN", "").strip() or os.environ.get("WECOM_WEBHOOK", "").strip() or os.environ.get("SERVERCHAN_SENDKEY", "").strip())
+    notify_res: dict[str, object] = {"enabled": has_creds, "sent": False, "types": [], "mode": "dedicated_patrol"}
+    if os.environ.get("SKIP_WECHAT_NOTIFY") != "1":
+        try:
+            notify_res = evaluate_and_notify(raw_state, STORE)
+            if notify_res.get("enabled"):
+                print(f"[WeChat Notifier] sent={notify_res.get('sent')} types={notify_res.get('types')}")
+        except Exception as exc:
+            print(f"[WeChat Notifier] skipped: {type(exc).__name__}")
 
     # Strip any local-only / personal fields before publishing
     public_data = {

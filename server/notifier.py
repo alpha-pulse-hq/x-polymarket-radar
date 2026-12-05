@@ -19,6 +19,18 @@ HIGH_IMPACT_VIP_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+T0_SCOOP_HANDLES = {"@WSJTech", "@theinformation", "@BBGTech", "@BBGMarkets", "@FTTech", "@NickTimiraos"}
+T0_SCOOP_TRIGGER_RE = re.compile(
+    r"\b(exclusive|scoop|breaking|stalls|misses|falls short|cuts target|raises|in talks|nears deal|"
+    r"acquisition|merger|ipo|subpoena|antitrust|probe|investigation|ban|export|tariff|rate cut|rate hike|emergency)\b",
+    re.IGNORECASE,
+)
+CORE_MARKET_ENTITIES_RE = re.compile(
+    r"\b(openai|anthropic|spacex|xai|nvidia|nvda|tsmc|apple|microsoft|meta|google|alphabet|amazon|tesla|"
+    r"broadcom|amd|fed|fomc|powell|treasury|iran|hormuz|israel|ukraine|russia|china|taiwan)\b",
+    re.IGNORECASE,
+)
+
 
 def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) -> str:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -172,7 +184,7 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         c1h = float(full_m.get("chg1h") or 0)
         c24 = float(full_m.get("chg24h") or 0)
 
-        if (vol >= 20000 or liq >= 40000) and (abs(c1h) >= 4.0 or abs(c24) >= 10.0):
+        if (vol >= 15000 or liq >= 35000) and (abs(c1h) >= 3.5 or abs(c24) >= 9.5):
             fam = full_m.get("topicFamily", full_m["id"])
             dkey = f"S_RES_{fam}"
             if not store.was_recently_notified(dkey, cooldown_sec=4 * 3600, current_prob=full_m["prob"]):
@@ -195,12 +207,13 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
                 })
 
     # ------------------------------------------------------------------
-    # Rule 2: A1-Tier Smart-Money Odds Spike (High volume, 1h jump >= 7%)
+    # Rule 2: A1-Tier Smart-Money Odds Spike (Liquid market, 1h jump >= 6%)
     # ------------------------------------------------------------------
     for m in markets:
         vol = float(m.get("vol24h") or 0)
+        liq = float(m.get("liquidity") or 0)
         c1h = float(m.get("chg1h") or 0)
-        if vol >= 50000 and abs(c1h) >= 7.0:
+        if (vol >= 35000 or liq >= 60000) and abs(c1h) >= 6.0:
             fam = m.get("topicFamily", m["id"])
             dkey = f"A_SPIKE_{fam}"
             if any(t["key"].endswith(fam) for t in triggered):
@@ -220,12 +233,12 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
                 })
 
     # ------------------------------------------------------------------
-    # Rule 3: A2-Tier Heavyweight VIP Market-Moving Statement (<= 45m)
+    # Rule 3: A2-Tier Heavyweight VIP Market-Moving Statement (<= 35m)
     # ------------------------------------------------------------------
     top_vips = {"特朗普", "马斯克", "鲍威尔", "美联储官员", "财长贝森特", "黄仁勋", "奥特曼"}
     for c in clusters:
         age_sec = now_ts - int(c.get("latestTs") or 0)
-        if age_sec > 45 * 60:
+        if age_sec > 35 * 60:
             continue
         vip_names = [v["name"] for v in (c.get("vips") or []) if v.get("name") in top_vips]
         if not vip_names:
@@ -242,6 +255,34 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
                     "prob": None,
                     "headline": f"🎙️【重磅人物发声 · {'/'.join(vip_names)}】",
                     "body": f"- **快讯内容**：{c['text'][:165]}{lm_line}\n- [↗ 查看原文链接]({c['url']})",
+                })
+
+    # ------------------------------------------------------------------
+    # Rule 3B: A3-Tier T0 First-Hand Exclusive Scoop / Multi-Wire Flash (<= 35m)
+    # ------------------------------------------------------------------
+    for c in clusters:
+        age_sec = now_ts - int(c.get("latestTs") or 0)
+        if age_sec > 35 * 60:
+            continue
+        dkey = f"A_SCOOP_{c['id']}"
+        if any(t["key"].endswith(c["id"]) for t in triggered):
+            continue
+        raw_en = c.get("textEn") or c.get("text") or ""
+        handle = c.get("handle", "")
+        res_cnt = int(c.get("resonanceCount") or 1)
+        is_t0_scoop = (handle in T0_SCOOP_HANDLES and T0_SCOOP_TRIGGER_RE.search(raw_en) and CORE_MARKET_ENTITIES_RE.search(raw_en))
+        is_multi_wire = (res_cnt >= 3 and CORE_MARKET_ENTITIES_RE.search(raw_en) and (c.get("isBreaking") or T0_SCOOP_TRIGGER_RE.search(raw_en)))
+        if is_t0_scoop or is_multi_wire:
+            if not store.was_recently_notified(dkey, cooldown_sec=6 * 3600):
+                lm = c.get("linkedMarket")
+                lm_line = f"\n- **关联盘口**：[{lm['question']}]({lm['url']}) 现报 **{lm['prob']}%** (`1h {lm['chg1h']:+.1f}%`)" if lm else ""
+                badge_txt = f"🚨【T0一手独家 · {handle}】" if is_t0_scoop else f"🚨【{res_cnt}源突发刷屏共振】"
+                triggered.append({
+                    "key": dkey,
+                    "level": "A",
+                    "prob": None,
+                    "headline": badge_txt,
+                    "body": f"- **核心内容**：{c['text'][:175]}{lm_line}\n- [↗ 查看一手原文]({c['url']})",
                 })
 
     sent_types: list[str] = []
@@ -264,6 +305,8 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         if chans:
             for item in top_items:
                 store.record_notification(item["key"], item["level"], item["headline"], item.get("prob"))
+            # Mark welcome card as already satisfied once a live alert succeeds so user isn't sent a redundant welcome card 5m later
+            store.record_notification("WELCOME_BIND_OK_V1", "WELCOME", "Auto-satisfied by live alert", None)
             sent_types.append(f"alerts({len(top_items)})")
 
     # ------------------------------------------------------------------

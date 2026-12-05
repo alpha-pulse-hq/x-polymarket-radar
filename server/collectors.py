@@ -39,10 +39,113 @@ NOISE_TITLE_PATTERNS = re.compile(
     r"\b(dota|counter-strike|valorant|league of legends|nba|nfl|mlb|nhl|premier league|champions league|"
     r"ufc|wwe|oscar|grammy|box office|bachelor|eurovision|gta|minecraft|fortnite|mrbeast|"
     r"# tweets|number of tweets|tweets from|aliens exist|jesus christ|pope|royal family|"
-    r"harry potter|theme park|nuns and friars|ultra-processed|sports|soccer|tennis|f1)\b|"
-    r"(what will .+ say\b|how many times will .+ say\b)",
+    r"harry potter|theme park|nuns and friars|ultra-processed|sports|soccer|tennis|f1|"
+    r"serbia|serbian|romania|romanian|croatia|slovenia|bulgaria|bolivia|peru|ecuador|honduras|kosovo|"
+    r"mayor of|gubernatorial|by-election|p vs np|p vs bqp|riemann|collatz|math problems|"
+    r"extramarital|affair with|divorce|boyfriend|girlfriend)\b|"
+    r"(what will .+ say\b|how many times will .+ say\b|how many .+ stories\b)",
     re.IGNORECASE,
 )
+
+MONTH_MAP = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+    "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+TEXT_DATE_RE = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December|"
+    r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(\d{1,2})(?:,\s*(\d{4}))?\b",
+    re.IGNORECASE,
+)
+
+
+def parse_deadline_days(end_date_iso: str, title_text: str) -> tuple[int | None, bool]:
+    """Return (days_until_deadline, is_expired). Detects passed dates in title/groupItemTitle even if UMA dispute keeps market open."""
+    today = datetime.now(timezone.utc).date()
+    candidates = []
+
+    if end_date_iso and len(end_date_iso) >= 10:
+        try:
+            ed = datetime.strptime(end_date_iso[:10], "%Y-%m-%d").date()
+            candidates.append(ed)
+        except ValueError:
+            pass
+
+    for m in TEXT_DATE_RE.finditer(title_text or ""):
+        mon_str, day_str, yr_str = m.group(1).lower(), m.group(2), m.group(3)
+        mon = MONTH_MAP.get(mon_str)
+        if not mon:
+            continue
+        yr = int(yr_str) if yr_str else today.year
+        try:
+            dt_cand = datetime(yr, mon, int(day_str)).date()
+            # If no year specified and month is Jan-Apr while today is Nov-Dec, assume next year
+            if not yr_str and today.month >= 11 and mon <= 4:
+                dt_cand = datetime(today.year + 1, mon, int(day_str)).date()
+            candidates.append(dt_cand)
+        except ValueError:
+            pass
+
+    if not candidates:
+        return None, False
+
+    # If any explicit deadline mentioned in the contract label has already passed by >= 1 day, mark as expired/UMA-dispute!
+    earliest = min(candidates)
+    if earliest < today:
+        return (earliest - today).days, True
+
+    nearest_future = min(c for c in candidates if c >= today)
+    return (nearest_future - today).days, False
+
+
+def format_horizon_tag(days: int | None) -> str:
+    if days is None:
+        return "🔭 持续定价"
+    if days <= 7:
+        return f"🔥 {max(days, 1)}日内落地" if days > 0 else "🔥 今日到期"
+    if days <= 31:
+        return f"📅 {days}日内催化"
+    if days <= 95:
+        return "⏳ 季度内"
+    return "🔭 远期定价"
+
+
+def infer_topic_family(text: str, event_id: str) -> str:
+    s = (text or "").lower()
+    if any(k in s for k in ("h100", "h200", "b200", "b300")) and "rental" in s:
+        return "gpu_rental_curve"
+    if ("jensen huang" in s or "nvidia" in s) and any(k in s for k in ("ceo", "resign", "removed", "board", "out as", "pardon", "arrest", "stake")):
+        return "nvidia_governance"
+    if "nvidia" in s and ("market cap" in s or "largest company" in s or "4t" in s or "5t" in s):
+        return "nvidia_valuation"
+    if "anthropic" in s and ("valuation" in s or "ipo" in s or "market cap" in s):
+        return "anthropic_valuation"
+    if "openai" in s and ("valuation" in s or "ipo" in s or "revenue" in s):
+        return "openai_valuation"
+    if "spacex" in s and "tesla" in s:
+        return "tesla_spacex_merger"
+    if "iran" in s and ("ceasefire" in s or "strike" in s or "regime" in s or "military" in s):
+        return "us_israel_iran"
+    if ("russia" in s or "ukraine" in s) and ("ceasefire" in s or "military" in s or "capture" in s):
+        return "russia_ukraine"
+    if "fed" in s and ("rate" in s or "decision" in s or "bps" in s or "cut" in s or "hike" in s):
+        return "fed_rates_path"
+    return f"ev_{event_id}"
+
+
+def compute_impact_multiplier(text: str, cat: str) -> float:
+    s = (text or "").lower()
+    if any(k in s for k in (
+        "fed ", "fomc", "rate cut", "rate hike", "recession", "cpi", "inflation", "tariff",
+        "s&p 500", "nasdaq", "largest company", "market cap", "ipo",
+        "openai", "anthropic", "nvidia", "h100", "h200", "b200", "tsmc", "asml", "tesla", "spacex", "apple", "microsoft", "meta", "google",
+        "iran", "hormuz", "ukraine", "russia", "taiwan", "china", "oil", "gold", "bitcoin",
+    )):
+        return 1.35
+    if cat in ("fed_macro", "us_stocks", "tech_ai"):
+        return 1.1
+    return 0.75
 
 CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
@@ -125,6 +228,20 @@ CROSS_MARKET_SPECS = [
     ("WTI", "CL=F", "WTI 原油", "commodity", 2),
     ("GOLD", "GC=F", "黄金期货", "commodity", 1),
     ("BTC", "BTC-USD", "BTC 比特币", "crypto", 0),
+]
+
+SENSITIVE_BASKET_SPECS = [
+    ("SMH", "SMH", "SMH 半导体ETF", "stock", 2),
+    ("TSM", "TSM", "TSM 台积电", "stock", 2),
+    ("AVGO", "AVGO", "AVGO 博通", "stock", 2),
+    ("MSFT", "MSFT", "MSFT 微软", "stock", 2),
+    ("AMZN", "AMZN", "AMZN 亚马逊", "stock", 2),
+    ("GOOGL", "GOOGL", "GOOGL 谷歌", "stock", 2),
+    ("META", "META", "META", "stock", 2),
+    ("TSLA", "TSLA", "TSLA 特斯拉", "stock", 2),
+    ("TLT", "TLT", "TLT 20Y美债ETF", "stock", 2),
+    ("XLE", "XLE", "XLE 能源ETF", "stock", 2),
+    ("COIN", "COIN", "COIN Coinbase", "stock", 2),
 ]
 
 BREAKING_RE = re.compile(
@@ -288,8 +405,21 @@ def fetch_polymarket(min_liquidity: float = 25000, min_vol24h: float = 10000) ->
         for m in sub_markets:
             if not isinstance(m, dict) or m.get("closed") or not m.get("active", True):
                 continue
+            # Filter out markets halted or stuck in UMA oracle settlement disputes!
+            if m.get("acceptingOrders") is False:
+                continue
+            uma_st = str(m.get("umaResolutionStatus") or "").lower()
+            if uma_st in ("proposed", "disputed", "resolved"):
+                continue
+
             q = str(m.get("question") or m.get("groupItemTitle") or ev_title).strip()
             if NOISE_TITLE_PATTERNS.search(q):
+                continue
+
+            group_label = str(m.get("groupItemTitle") or "").strip()
+            end_date_iso = str(m.get("endDate") or ev.get("endDate") or "")[:10]
+            days_left, is_expired = parse_deadline_days(end_date_iso, f"{ev_title} {group_label} {q}")
+            if is_expired:
                 continue
 
             raw_prices = m.get("outcomePrices")
@@ -326,13 +456,14 @@ def fetch_polymarket(min_liquidity: float = 25000, min_vol24h: float = 10000) ->
             combined_text = f"{ev_title} {q}"
             cat, all_cats = classify_text(combined_text, fallback=def_cat)
             tickers = extract_tickers(combined_text)
+            impact_mult = compute_impact_multiplier(combined_text, cat)
+            topic_family = infer_topic_family(combined_text, eid)
 
             turnover = eff_vol24 / max(eff_liq, 10000.0)
             vol_weight = max(1.0, math.log10(max(eff_vol24, 1000.0)) - 3.0)
             move_mag = abs(chg1h) * 3.2 + abs(chg24h) * 1.15 + min(turnover * 2.5, 6.0)
-            anomaly_score = round(move_mag * vol_weight, 2)
+            anomaly_score = round(move_mag * vol_weight * impact_mult, 2)
 
-            group_label = str(m.get("groupItemTitle") or "").strip()
             clean_ev_title = ev_title.replace("__", f"[{group_label}]").replace("...?", f" ({group_label})?") if group_label else ev_title
             if group_label and "__" in ev_title:
                 display_title = clean_ev_title
@@ -344,6 +475,7 @@ def fetch_polymarket(min_liquidity: float = 25000, min_vol24h: float = 10000) ->
             item = {
                 "id": str(m.get("id") or ""),
                 "eventId": eid,
+                "topicFamily": topic_family,
                 "eventTitle": clean_ev_title,
                 "eventSlug": ev_slug,
                 "question": display_title,
@@ -359,11 +491,15 @@ def fetch_polymarket(min_liquidity: float = 25000, min_vol24h: float = 10000) ->
                 "eventVol24h": round(ev_vol24, 0),
                 "liquidity": round(eff_liq, 0),
                 "turnoverRatio": round(turnover, 2),
+                "impactMultiplier": impact_mult,
                 "anomalyScore": anomaly_score,
                 "tokenId": yes_token,
-                "endDate": str(m.get("endDate") or ev.get("endDate") or "")[:10],
+                "endDate": end_date_iso,
+                "horizonDays": days_left,
+                "horizonTag": format_horizon_tag(days_left),
                 "url": f"https://polymarket.com/event/{ev_slug}" if ev_slug else "https://polymarket.com",
                 "tickers": tickers,
+                "termStructure": [],
                 "history": [],
                 "high24h": prob,
                 "low24h": prob,
@@ -373,14 +509,56 @@ def fetch_polymarket(min_liquidity: float = 25000, min_vol24h: float = 10000) ->
             scored_subs.append((sub_rank, item))
 
         scored_subs.sort(key=lambda x: x[0], reverse=True)
-        # Keep top 1 sub-market per event (or 2 if it's a huge event >$800k 24h vol)
         keep_n = 2 if ev_vol24 >= 800000 else 1
         for _, chosen in scored_subs[:keep_n]:
             candidates.append(chosen)
 
-    # Sort by anomalyScore + volume importance
+    # Sort by anomalyScore + volume importance, then fold repetitive multi-month / multi-strike topic families!
     candidates.sort(key=lambda m: (m["anomalyScore"], m["vol24h"]), reverse=True)
-    top_markets = candidates[:48]
+    family_leads: dict[str, dict[str, Any]] = {}
+    family_counts: dict[str, int] = {}
+    deduped_candidates: list[dict[str, Any]] = []
+
+    for m in candidates:
+        fam = m["topicFamily"]
+        cnt = family_counts.get(fam, 0)
+        # Merge multi-month GPU rental curves into 1 lead card with termStructure; cap other broad families at 2 cards max
+        cap = 1 if fam == "gpu_rental_curve" else 2
+        if cnt < cap:
+            family_counts[fam] = cnt + 1
+            if cnt == 0:
+                family_leads[fam] = m
+            deduped_candidates.append(m)
+        else:
+            lead = family_leads.get(fam)
+            if lead is not None and len(lead["termStructure"]) < 4:
+                lead["termStructure"].append({
+                    "id": m["id"],
+                    "question": m["question"],
+                    "questionEn": m["question"],
+                    "prob": m["prob"],
+                    "chg1h": m["chg1h"],
+                    "chg24h": m["chg24h"],
+                    "vol24h": m["vol24h"],
+                    "url": m["url"],
+                })
+
+    # Ensure balanced category representation across all 5 pillars so one mega-story never crowds out Fed/Macro or US Stocks
+    selected_ids: set[str] = set()
+    top_markets: list[dict[str, Any]] = []
+    for must_cat in ("fed_macro", "us_stocks", "tech_ai", "geopolitics", "us_policy"):
+        cat_pool = [m for m in deduped_candidates if m["category"] == must_cat and m["id"] not in selected_ids]
+        for m in cat_pool[:5]:
+            top_markets.append(m)
+            selected_ids.add(m["id"])
+    for m in deduped_candidates:
+        if len(top_markets) >= 48:
+            break
+        if m["id"] not in selected_ids:
+            top_markets.append(m)
+            selected_ids.add(m["id"])
+
+    top_markets.sort(key=lambda m: (m["anomalyScore"], m["vol24h"]), reverse=True)
 
     # Fetch 15-min CLOB history for top 22 markets so intraday sparklines & review timelines are rich
     hist_targets = [m for m in top_markets[:22] if m.get("tokenId")]
@@ -810,3 +988,17 @@ def fetch_cross_market() -> list[dict[str, Any]]:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         return list(pool.map(safe_one, CROSS_MARKET_SPECS))
+
+
+def fetch_sensitive_baskets() -> dict[str, dict[str, Any]]:
+    def safe_one(spec: tuple[str, str, str, str, int]) -> tuple[str, dict[str, Any]]:
+        ident = spec[0]
+        try:
+            q = _fetch_one_anchor(spec)
+            q.pop("series", None)
+            return ident, q
+        except Exception as exc:
+            return ident, {"id": ident, "symbol": spec[1], "name": spec[2], "price": None, "changePct": None, "error": str(exc)[:40]}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        return dict(pool.map(safe_one, SENSITIVE_BASKET_SPECS))

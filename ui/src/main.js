@@ -69,6 +69,33 @@ function fmtAuthor(handle, fallbackName = '') {
 
 const IS_PUBLIC_WEB = Boolean(typeof window !== 'undefined' && window.__PUBLIC_SITE_MODE__);
 const LOCAL_BK_KEY = 'xp_radar_bookmarks_v1';
+const LAST_VISIT_KEY = 'xp_radar_last_visit_v1';
+
+function loadLastVisit() {
+  try {
+    const raw = localStorage.getItem(LAST_VISIT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCurrentAsLastVisit(data) {
+  if (!data) return;
+  try {
+    const probs = {};
+    for (const m of (data.markets || [])) {
+      probs[m.id] = m.prob;
+    }
+    const snap = { ts: Math.floor(Date.now() / 1000), probs };
+    localStorage.setItem(LAST_VISIT_KEY, JSON.stringify(snap));
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+let prevVisit = loadLastVisit();
 
 function loadLocalBookmarks() {
   try {
@@ -88,6 +115,7 @@ function saveLocalBookmarks(list) {
 const state = {
   mode: 'intraday', // 'intraday' | 'vips' | 'review' | 'bookmarks'
   vipFilter: 'all', // 'all' | '特朗普' | '马斯克' | 'tech' | 'finance' | 'politics'
+  onlySinceLast: false,
   langMode: 'zh', // 'zh' | 'bi'
   category: 'all',
   search: '',
@@ -357,6 +385,51 @@ function renderTopbarHtml() {
   `;
 }
 
+function renderImpliedAssetsHtml(assets = [], signalHint = '') {
+  if ((!assets || !assets.length) && !signalHint) return '';
+  return `
+    <div class="xp-basket-row">
+      <span style="font-size:10.8px;color:var(--muted);">敏感标的:</span>
+      ${(assets || []).map(a => {
+        const isY = a.kind === 'yield';
+        const d = isY ? a.changeBp : a.changePct;
+        const up = Number(d || 0) >= 0;
+        const dTxt = d == null ? '' : (isY ? `${up ? '+' : ''}${Number(d).toFixed(1)}bp` : `${up ? '+' : ''}${Number(d).toFixed(2)}%`);
+        return `<span class="xp-asset-pill" data-ext-url="${esc(a.url)}" title="点击查看 ${esc(a.name)} 实时行情"><b>${esc(a.id)}</b> ${a.price} <span class="${up ? 'xp-up' : 'xp-dn'}">${esc(dTxt)}</span></span>`;
+      }).join('')}
+      ${signalHint ? `<span class="xp-badge ${signalHint.startsWith('⚡') ? 'warn' : 'tech'}">${esc(signalHint)}</span>` : ''}
+    </div>
+  `;
+}
+
+function renderCatalystStripHtml() {
+  const cats = state.data?.nearCatalysts || [];
+  if (!cats.length) return '';
+  return `
+    <div class="xp-catalyst-strip">
+      <span class="xp-catalyst-label">📅 近端催化剂前瞻</span>
+      ${cats.map(c => `
+        <div class="xp-catalyst-chip" data-ext-url="${esc(c.url)}" title="截止/决议日: ${esc(c.endDate)} · 点击直达盘口">
+          <span class="xp-badge ${c.days <= 7 ? 'dn' : 'warn'}">${esc(c.horizonTag)}</span>
+          <span style="font-weight:600;max-width:210px;overflow:hidden;text-overflow:ellipsis;">${esc(c.question)}</span>
+          <b>${c.prob}%</b>
+          <span class="${c.chg24h >= 0 ? 'xp-up' : 'xp-dn'}">(${fmtDelta(c.chg24h)})</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function countNewSinceLast() {
+  if (!prevVisit || !state.data) return 0;
+  const newPosts = (state.data.clusters || []).filter(c => Number(c.latestTs || 0) > Number(prevVisit.ts || 0)).length;
+  const movedMkts = (state.data.markets || []).filter(m => {
+    const oldP = prevVisit.probs?.[m.id];
+    return oldP != null && Math.abs(Number(m.prob) - Number(oldP)) >= 1.5;
+  }).length;
+  return newPosts + movedMkts;
+}
+
 function renderCatBarHtml() {
   const mkts = state.data?.markets || [];
   const clusters = state.data?.clusters || [];
@@ -365,6 +438,7 @@ function renderCatBarHtml() {
     if (c.id === 'all') continue;
     counts[c.id] = mkts.filter(m => m.category === c.id).length + clusters.filter(p => p.category === c.id).length;
   }
+  const deltaCount = countNewSinceLast();
 
   return `
     <div class="xp-catbar">
@@ -375,6 +449,13 @@ function renderCatBarHtml() {
             <span class="xp-cat-count">${counts[c.id] || 0}</span>
           </button>
         `).join('')}
+        ${prevVisit ? `
+          <button id="xp-since-last-btn" class="xp-cat-pill ${state.onlySinceLast ? 'active' : ''}" title="仅看距离上次标记已读后新增的快讯与赔率变化 ≥1.5% 的盘口">
+            <span>✨ 距上次新增</span>
+            <span class="xp-cat-count">${deltaCount}</span>
+          </button>
+          <button id="xp-mark-seen-btn" class="xp-btn ghost" title="将当前盘面记为基准点，方便几小时后回看增量">✓ 记为基准</button>
+        ` : ''}
       </div>
       <div class="xp-search-wrap">
         ${state.selectedMarketId ? `<button id="xp-clear-sel" class="xp-btn ghost">✕ 取消盘口联动过滤</button>` : ''}
@@ -449,6 +530,12 @@ function renderIntradayHtml() {
 
   // 2. Left Column: Polymarket Contracts
   let mkts = (d.markets || []).filter(m => matchesFilter(m.category, `${m.eventTitle} ${m.question} ${m.eventTitleEn || ''} ${m.questionEn || ''}`, m.tickers));
+  if (state.onlySinceLast && prevVisit) {
+    mkts = mkts.filter(m => {
+      const oldP = prevVisit.probs?.[m.id];
+      return oldP == null || Math.abs(Number(m.prob) - Number(oldP)) >= 1.5;
+    });
+  }
   if (state.pmSort === 'chg1h') mkts = [...mkts].sort((a, b) => Math.abs(b.chg1h) - Math.abs(a.chg1h));
   else if (state.pmSort === 'chg24h') mkts = [...mkts].sort((a, b) => Math.abs(b.chg24h) - Math.abs(a.chg24h));
   else if (state.pmSort === 'vol24h') mkts = [...mkts].sort((a, b) => b.vol24h - a.vol24h);
@@ -458,6 +545,9 @@ function renderIntradayHtml() {
 
   // 3. Right Column: Deduplicated X & Tech/Macro Wire Clusters
   let clusters = (d.clusters || []).filter(c => matchesFilter(c.category, `${c.handle} ${c.authorName || ''} ${(c.vips || []).map(v => v.name).join(' ')} ${c.text} ${c.textEn || ''}`, c.tickers));
+  if (state.onlySinceLast && prevVisit) {
+    clusters = clusters.filter(c => Number(c.latestTs || 0) > Number(prevVisit.ts || 0));
+  }
   if (state.xFilter === 'vips') clusters = clusters.filter(c => c.vips && c.vips.length > 0);
   else if (state.xFilter === 'breaking') clusters = clusters.filter(c => c.isBreaking || c.tier === 'T0');
   else if (state.xFilter === 'resonance') clusters = clusters.filter(c => c.resonanceCount >= 2);
@@ -503,11 +593,24 @@ function renderIntradayHtml() {
                 <div style="min-width:0;">
                   <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                     <span class="xp-badge ${m.category === 'tech_ai' ? 'tech' : 'neutral'}">${esc(catShort(m.category))}</span>
-                    ${(m.tickers || []).slice(0, 3).map(tk => `<span class="xp-badge warn">$${esc(tk)}</span>`).join('')}
+                    ${m.horizonTag ? `<span class="xp-badge ${(m.horizonDays != null && m.horizonDays <= 7) ? 'dn' : 'neutral'}">${esc(m.horizonTag)}</span>` : ''}
+                    ${prevVisit?.probs?.[m.id] != null && Math.abs(m.prob - prevVisit.probs[m.id]) >= 1.5 ? `<span class="xp-badge ${m.prob >= prevVisit.probs[m.id] ? 'up' : 'dn'}">较上次 ${fmtDelta(m.prob - prevVisit.probs[m.id])}</span>` : ''}
                     ${m.turnoverRatio >= 1.2 ? `<span class="xp-badge up">放量 ${m.turnoverRatio.toFixed(1)}x</span>` : ''}
                   </div>
                   <div class="xp-pm-q">${renderBiText(m.question, m.questionEn)}</div>
-                  <div class="xp-pm-meta">
+                  ${renderImpliedAssetsHtml(m.impliedAssets, m.signalHint)}
+                  ${(m.termStructure && m.termStructure.length) ? `
+                    <div class="xp-term-box">
+                      <span style="color:var(--muted);font-weight:600;">📊 同系期限/衍生盘口折叠对照 (${m.termStructure.length})：</span>
+                      ${m.termStructure.map(ts => `
+                        <div style="display:flex;justify-content:space-between;gap:8px;">
+                          <span class="xp-inline-link" data-ext-url="${esc(ts.url)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">· ${esc(ts.question)} ↗</span>
+                          <span style="white-space:nowrap;font-weight:700;">${ts.prob}% <span class="${ts.chg24h >= 0 ? 'xp-up' : 'xp-dn'}">(24h ${fmtDelta(ts.chg24h)})</span></span>
+                        </div>
+                      `).join('')}
+                    </div>
+                  ` : ''}
+                  <div class="xp-pm-meta" style="margin-top:4px;">
                     <span>24h量 <b>${fmtUsd(m.vol24h)}</b></span>
                     <span>· 池深 ${fmtUsd(m.liquidity)}</span>
                     <span>· 日内区间 ${m.low24h}%–${m.high24h}%</span>
@@ -555,6 +658,7 @@ function renderIntradayHtml() {
               <div class="xp-post-row ${isHi ? 'highlighted' : ''}">
                 <div class="xp-post-head">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    ${prevVisit && Number(c.latestTs || 0) > Number(prevVisit.ts || 0) ? `<span class="xp-badge up">NEW</span>` : ''}
                     <span class="xp-badge ${c.tier === 'T0' ? 'warn' : (c.category === 'tech_ai' ? 'tech' : 'neutral')}">${esc(c.tier)} · ${esc(c.categoryLabel)}</span>
                     ${(c.vips || []).map(v => `<span class="xp-badge warn">🎙️ ${esc(v.name)}</span>`).join('')}
                     <span class="xp-handle">${esc(fmtAuthor(c.handle, c.authorName))}</span>
@@ -759,10 +863,11 @@ function renderReviewHtml() {
               <div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <span class="xp-badge ${st.category === 'tech_ai' ? 'tech' : 'warn'}">主线 #${st.rank} · ${esc(st.categoryLabel)}</span>
+                  ${pm.horizonTag ? `<span class="xp-badge neutral">${esc(pm.horizonTag)}</span>` : ''}
                   <span class="xp-badge neutral">24h量 ${fmtUsd(pm.vol24h)}</span>
-                  ${st.anchor?.price != null ? `<span class="xp-badge neutral">联动 ${esc(st.anchor.name)}: ${st.anchor.price} (${st.anchor.kind === 'yield' ? fmtDelta(st.anchor.changeBp, 'bp') : fmtDelta(st.anchor.changePct)})</span>` : ''}
                 </div>
                 <h3 class="xp-story-title">${renderBiText(st.title, pm.questionEn)}</h3>
+                ${renderImpliedAssetsHtml(pm.impliedAssets, pm.signalHint)}
                 ${st.subtitle && st.subtitle !== st.title ? `<div style="font-size:12.5px;color:var(--muted);">所属主题：${esc(st.subtitle)}</div>` : ''}
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
@@ -1149,6 +1254,21 @@ function bindBodyEvents(root) {
     });
   }
 
+  root.querySelector('#xp-since-last-btn')?.addEventListener('click', () => {
+    state.onlySinceLast = !state.onlySinceLast;
+    renderAll();
+  });
+
+  root.querySelector('#xp-mark-seen-btn')?.addEventListener('click', () => {
+    const snap = saveCurrentAsLastVisit(state.data);
+    if (snap) {
+      prevVisit = snap;
+      state.onlySinceLast = false;
+      showToast('✓ 已将当前盘面记为基准点，下次查看可一键筛增量');
+      renderAll();
+    }
+  });
+
   root.querySelector('#xp-clear-sel')?.addEventListener('click', () => {
     state.selectedMarketId = '';
     renderAll();
@@ -1323,6 +1443,9 @@ function bindBodyEvents(root) {
 function renderAll() {
   const root = document.getElementById('app');
   if (!root) return;
+  if (!prevVisit && state.data?.markets?.length) {
+    prevVisit = saveCurrentAsLastVisit(state.data);
+  }
 
   let mainContent = '';
   if (state.mode === 'vips') mainContent = renderVipsHtml();
@@ -1334,6 +1457,7 @@ function renderAll() {
     <div class="xp-shell">
       <header class="xp-topbar">${renderTopbarHtml()}</header>
       ${renderAnchorsHtml()}
+      ${state.mode !== 'bookmarks' ? renderCatalystStripHtml() : ''}
       ${state.mode !== 'bookmarks' ? renderCatBarHtml() : ''}
       <main>${mainContent}</main>
       ${renderSettingsModalHtml()}

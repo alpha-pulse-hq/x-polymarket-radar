@@ -28,8 +28,15 @@ TZ_CN = timezone(timedelta(hours=8))
 
 sys.path.insert(0, str(SERVER_DIR))
 from storage import RadarStore, now_iso  # noqa: E402
-from collectors import fetch_polymarket, fetch_x_and_wires, fetch_cross_market  # noqa: E402
-from intelligence import deduplicate_posts, build_flash_alerts, build_review_digest, CATEGORY_META  # noqa: E402
+from collectors import fetch_polymarket, fetch_x_and_wires, fetch_cross_market, fetch_sensitive_baskets  # noqa: E402
+from intelligence import (  # noqa: E402
+    deduplicate_posts,
+    build_flash_alerts,
+    build_review_digest,
+    attach_implied_baskets,
+    build_near_catalysts,
+    CATEGORY_META,
+)
 from translator import localize_markets_and_posts  # noqa: E402
 
 WRITE_LOCK = threading.Lock()
@@ -52,7 +59,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
             cached["archiveDates"] = STORE.list_archive_dates()
             return cached
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             f_pm = pool.submit(
                 fetch_polymarket,
                 float(cfg.get("minLiquidityUsd", 25000)),
@@ -60,6 +67,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
             )
             f_xw = pool.submit(fetch_x_and_wires, cfg)
             f_cm = pool.submit(fetch_cross_market)
+            f_bk = pool.submit(fetch_sensitive_baskets)
 
             try:
                 pm_res = f_pm.result()
@@ -73,6 +81,10 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
                 anchors = f_cm.result()
             except Exception:
                 anchors = (cached or {}).get("anchors", [])
+            try:
+                basket_quotes = f_bk.result()
+            except Exception:
+                basket_quotes = {}
 
         markets = pm_res.get("markets", [])
         fresh_posts = xw_res.get("posts", [])
@@ -82,8 +94,10 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         STORE.save_polymarket_snapshot(markets)
         merged_posts = STORE.get_recent_posts(hours=max(r_hours, 48.0), limit=420)
 
-        # Translate all market questions & post texts to Chinese (cached in SQLite)
+        # Translate all market questions (including termStructure) & post texts to Chinese (cached in SQLite)
         localize_markets_and_posts(markets, merged_posts, STORE)
+        attach_implied_baskets(markets, anchors, basket_quotes)
+        near_catalysts = build_near_catalysts(markets)
 
         raw_clusters = deduplicate_posts(merged_posts, markets)
         alerts = build_flash_alerts(markets, raw_clusters, cfg)
@@ -98,6 +112,7 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         payload = {
             "fetchedAt": now_iso(),
             "categories": CATEGORY_META,
+            "nearCatalysts": near_catalysts,
             "alerts": alerts,
             "markets": markets,
             "clusters": clean_clusters,

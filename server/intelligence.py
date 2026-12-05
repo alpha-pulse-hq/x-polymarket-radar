@@ -345,6 +345,131 @@ def deduplicate_posts(posts: list[dict[str, Any]], markets: list[dict[str, Any]]
     return out
 
 
+SELF_PROMO_RE = re.compile(
+    r"(new polymarket|新的\s*polymarket|polymarket\.com|poly\.market|\b\d{1,2}%\s*chance\b|odds\s+of|projected\s+to)",
+    re.I,
+)
+
+
+def is_self_referential_polymarket(c: dict[str, Any]) -> bool:
+    """True when @Polymarket is merely announcing its own market or recapping its own odds without external corroboration."""
+    if c.get("handle") != "@Polymarket":
+        return False
+    if int(c.get("resonanceCount") or 1) >= 2:
+        return False
+    raw = f"{c.get('textEn') or ''} {c.get('text') or ''}"
+    return bool(SELF_PROMO_RE.search(raw))
+
+
+def attach_implied_baskets(
+    markets: list[dict[str, Any]],
+    anchors: list[dict[str, Any]],
+    basket_quotes: dict[str, dict[str, Any]],
+) -> None:
+    """Attach 2-3 sensitive tradable assets + Priced-in vs Lagging divergence hint onto each Polymarket contract."""
+    quote_pool: dict[str, dict[str, Any]] = {}
+    for a in anchors:
+        if a.get("id"):
+            quote_pool[a["id"]] = a
+    for k, q in (basket_quotes or {}).items():
+        quote_pool[k] = q
+
+    for m in markets:
+        raw = _mkt_raw_text(m).lower()
+        fam = m.get("topicFamily", "")
+        cat = m.get("category", "us_stocks")
+        picks: list[str] = []
+
+        if fam == "gpu_rental_curve" or any(w in raw for w in ("nvidia", "jensen huang", "h100", "h200", "b200", "asml", "tsmc", "chip")):
+            picks = ["NVDA", "SMH", "TSM"]
+        elif "openai" in raw or "microsoft" in raw:
+            picks = ["MSFT", "NVDA", "NQ"]
+        elif "anthropic" in raw:
+            picks = ["AMZN", "GOOGL", "NQ"]
+        elif "tesla" in raw or "spacex" in raw or "elon" in raw:
+            picks = ["TSLA", "NQ"]
+        elif "meta" in raw:
+            picks = ["META", "NQ"]
+        elif "google" in raw or "gemini" in raw:
+            picks = ["GOOGL", "NQ"]
+        elif "bitcoin" in raw or "crypto" in raw or "encryption" in raw or "cloudflare" in raw:
+            picks = ["BTC", "COIN", "NQ"]
+        elif any(w in raw for w in ("iran", "israel", "hormuz", "opec", "oil", "saudi", "venezuela")):
+            picks = ["WTI", "XLE", "GOLD"]
+        elif any(w in raw for w in ("russia", "ukraine", "nato")):
+            picks = ["WTI", "GOLD", "ES"]
+        elif any(w in raw for w in ("fed", "fomc", "rate", "cpi", "inflation", "recession", "treasury")):
+            picks = ["US10Y", "TLT", "NQ"]
+        elif "tariff" in raw or "china" in raw or "canada" in raw or "mexico" in raw:
+            picks = ["DXY", "ES", "US10Y"]
+        elif cat == "tech_ai":
+            picks = ["NQ", "SMH", "NVDA"]
+        elif cat == "fed_macro":
+            picks = ["US10Y", "DXY", "ES"]
+        elif cat == "geopolitics":
+            picks = ["WTI", "GOLD", "VIX"]
+        else:
+            picks = ["ES", "NQ", "VIX"]
+
+        assets = []
+        for sym in picks[:3]:
+            q = quote_pool.get(sym)
+            if q and q.get("price") is not None:
+                assets.append({
+                    "id": sym,
+                    "name": q.get("name", sym),
+                    "price": q["price"],
+                    "kind": q.get("kind", "stock"),
+                    "changePct": q.get("changePct"),
+                    "changeBp": q.get("changeBp"),
+                    "url": q.get("url", ""),
+                })
+        m["impliedAssets"] = assets
+
+        # Compute PM actionable divergence / confirmation tag when odds move meaningfully
+        m["signalHint"] = ""
+        odds_move = abs(float(m.get("chg24h") or 0)) + abs(float(m.get("chg1h") or 0)) * 1.5
+        if odds_move >= 8.0 and assets:
+            lead_a = assets[0]
+            asset_move = abs(float(lead_a.get("changeBp") or 0)) / 8.0 if lead_a.get("kind") == "yield" else abs(float(lead_a.get("changePct") or 0))
+            if asset_move < 0.85:
+                m["signalHint"] = f"⚡ 赔率先行异动 · {lead_a['id']} 尚未充分反应"
+            elif asset_move >= 1.6:
+                m["signalHint"] = f"🔗 与 {lead_a['id']} 盘面同步共振"
+
+
+def build_near_catalysts(markets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract top upcoming catalysts resolving within 35 days, deduplicated by topicFamily."""
+    near = [
+        m for m in markets
+        if m.get("horizonDays") is not None and 0 <= int(m["horizonDays"]) <= 35 and float(m.get("vol24h") or 0) >= 8000
+    ]
+    near.sort(key=lambda m: (int(m["horizonDays"]), -float(m.get("vol24h") or 0)))
+    out = []
+    seen_fam: set[str] = set()
+    for m in near:
+        fam = m.get("topicFamily", m["eventId"])
+        if fam in seen_fam:
+            continue
+        seen_fam.add(fam)
+        out.append({
+            "id": m["id"],
+            "question": m["question"],
+            "category": m["category"],
+            "categoryLabel": CATEGORY_META.get(m["category"], CATEGORY_META["us_stocks"])["short"],
+            "days": int(m["horizonDays"]),
+            "horizonTag": m.get("horizonTag", ""),
+            "endDate": m.get("endDate", ""),
+            "prob": m["prob"],
+            "chg24h": m["chg24h"],
+            "vol24h": m["vol24h"],
+            "url": m["url"],
+        })
+        if len(out) >= 6:
+            break
+    return out
+
+
 def build_flash_alerts(
     markets: list[dict[str, Any]],
     clusters: list[dict[str, Any]],
@@ -354,17 +479,33 @@ def build_flash_alerts(
     now_ts = int(time.time())
     th_1h = float(cfg.get("alertProb1hPct", 2.5))
     th_24h = float(cfg.get("alertProb24hPct", 6.0))
+    mkt_by_id = {m["id"]: m for m in markets}
+    family_counts: dict[str, int] = {}
 
-    # 1. Cross-verified resonance (recent X cluster linked to moving Polymarket contract)
+    def can_take_family(fam: str, limit: int = 1) -> bool:
+        return family_counts.get(fam, 0) < limit
+
+    def record_family(fam: str) -> None:
+        family_counts[fam] = family_counts.get(fam, 0) + 1
+
+    # 1. Cross-verified resonance (independent external X/wire cluster linked to moving Polymarket contract)
     seen_mkt = set()
     for c in clusters:
-        if now_ts - c["latestTs"] > 6 * 3600:
+        if now_ts - c["latestTs"] > 8 * 3600:
+            continue
+        # Block @Polymarket self-promo tweets from manufacturing circular "resonance"!
+        if is_self_referential_polymarket(c):
             continue
         lm = c.get("linkedMarket")
         if lm and (abs(lm.get("chg1h", 0)) >= 1.5 or abs(lm.get("chg24h", 0)) >= 4.0 or c["resonanceCount"] >= 2):
             if lm["id"] in seen_mkt:
                 continue
+            full_m = mkt_by_id.get(lm["id"], {})
+            fam = full_m.get("topicFamily", lm["id"])
+            if not can_take_family(fam, limit=1):
+                continue
             seen_mkt.add(lm["id"])
+            record_family(fam)
             alerts.append({
                 "kind": "resonance",
                 "badge": "⚡ 推文×赔率共振",
@@ -379,12 +520,16 @@ def build_flash_alerts(
                 "postUrl": c["url"],
             })
 
-    # 2. Pure Polymarket sharp odds moves / intraday whipsaws
+    # 2. Pure Polymarket sharp odds moves / intraday whipsaws (capped at 1 per topicFamily!)
     for m in markets:
         if m["id"] in seen_mkt:
             continue
+        fam = m.get("topicFamily", m["eventId"])
+        if not can_take_family(fam, limit=1):
+            continue
         if abs(m["chg1h"]) >= th_1h or abs(m["chg24h"]) >= th_24h or m.get("range24h", 0) >= 8.0:
             seen_mkt.add(m["id"])
+            record_family(fam)
             dir_tag = "飙升" if (m["chg1h"] > 0 or m["chg24h"] > 0) else "跳水"
             alerts.append({
                 "kind": "odds_spike",
@@ -402,7 +547,7 @@ def build_flash_alerts(
 
     # 3. Multi-source or T0/Breaking X alerts within last 3 hours
     for c in clusters:
-        if now_ts - c["latestTs"] > 3 * 3600:
+        if now_ts - c["latestTs"] > 3 * 3600 or is_self_referential_polymarket(c):
             continue
         if c["resonanceCount"] >= 2 or c["isBreaking"] or c["tier"] == "T0":
             alerts.append({
@@ -545,13 +690,15 @@ def build_review_digest(
         best_c = None
         best_s = 0.0
         for c in recent_clusters:
+            if is_self_referential_polymarket(c):
+                continue
             s = subject_relevance_score(mt, c["_tokens"], same_cat=(c["category"] == m["category"]))
             if s > best_s:
                 best_s = s
                 best_c = c
         if best_c and best_s >= 3.0:
             return f"{zh_src(best_c['handle'])}：{best_c['text'][:95]}", best_c.get("url", "")
-        return f"盘口资金驱动 · 24h成交 ${m['vol24h']:,.0f}", ""
+        return f"盘口订单簿资金驱动 · 24h成交 ${m['vol24h']:,.0f}", ""
 
     sorted_up = sorted([m for m in markets if m["chg24h"] > 0.05], key=lambda x: (x["chg24h"], x["vol24h"]), reverse=True)[:5]
     sorted_dn = sorted([m for m in markets if m["chg24h"] < -0.05], key=lambda x: (x["chg24h"], -x["vol24h"]))[:5]
@@ -583,40 +730,48 @@ def build_review_digest(
         "whipsaws": [pack_mover(m) for m in sorted_whip],
     }
 
-    # 3. Event Storylines (Strict Entity-Grounded Causal Timeline + Annotated Polymarket Curve)
+    # 3. Event Storylines (Strict Entity-Grounded Causal Timeline + Topic Family Diversity Cap)
     storylines: list[dict[str, Any]] = []
     used_post_ids: set[str] = set()
-    used_event_ids: set[str] = set()
+    used_families: set[str] = set()
 
-    # Pre-match genuine related posts for all liquid markets with CLOB curves (strictly NO category padding!)
+    # Pre-match genuine external related posts for all liquid markets with CLOB curves (strictly NO category padding & NO self-promo!)
     mkt_matches: dict[str, list[tuple[float, dict[str, Any]]]] = {}
     liquid_curve_mkts = [m for m in markets if m.get("history") and float(m.get("vol24h") or 0) >= 5000]
     for m in liquid_curve_mkts:
         mt = tokenize(_mkt_raw_text(m))
         hits: list[tuple[float, dict[str, Any]]] = []
         for c in recent_clusters:
+            if is_self_referential_polymarket(c):
+                continue
             sc = subject_relevance_score(mt, c["_tokens"], same_cat=(c["category"] == m["category"]))
             if sc >= 3.0:
                 hits.append((sc, c))
         hits.sort(key=lambda x: (x[0], x[1]["resonanceCount"]), reverse=True)
         mkt_matches[m["id"]] = hits
 
-    # Prefer markets that genuinely have entity-matched news across all 5 categories first
+    # Guarantee 1 seat per core sector first (capped at 1 per topicFamily so Nvidia/H200 never takes 5 seats!)
     seed_markets: list[dict[str, Any]] = []
-    for cat_key in ("tech_ai", "us_stocks", "fed_macro", "geopolitics", "us_policy"):
-        for m in liquid_curve_mkts:
-            if (m["category"] == cat_key or (cat_key == "us_stocks" and "us_stocks" in (m.get("categories") or []))) and m["eventId"] not in used_event_ids:
-                if len(mkt_matches.get(m["id"], [])) >= 1:
-                    seed_markets.append(m)
-                    used_event_ids.add(m["eventId"])
-                    break
-    # Fill remaining storyline slots with strongest news-backed anomalies, then high-volume movers
+    for cat_key in ("fed_macro", "us_stocks", "tech_ai", "geopolitics", "us_policy"):
+        # First pass: has matched news; Second pass: highest anomaly in that category even if order-flow driven
+        cat_cands = [
+            m for m in liquid_curve_mkts
+            if (m["category"] == cat_key or (cat_key == "us_stocks" and "us_stocks" in (m.get("categories") or [])))
+            and m.get("topicFamily", m["eventId"]) not in used_families
+        ]
+        chosen = next((m for m in cat_cands if len(mkt_matches.get(m["id"], [])) >= 1), None) or (cat_cands[0] if cat_cands else None)
+        if chosen:
+            seed_markets.append(chosen)
+            used_families.add(chosen.get("topicFamily", chosen["eventId"]))
+
+    # Fill remaining up to 7 storylines with distinct topicFamilies only!
     for m in sorted(liquid_curve_mkts, key=lambda x: (1 if mkt_matches.get(x["id"]) else 0, x["anomalyScore"], x["vol24h"]), reverse=True):
         if len(seed_markets) >= 7:
             break
-        if m["eventId"] not in used_event_ids:
+        fam = m.get("topicFamily", m["eventId"])
+        if fam not in used_families:
             seed_markets.append(m)
-            used_event_ids.add(m["eventId"])
+            used_families.add(fam)
 
     for idx, pm in enumerate(seed_markets[:7]):
         pm_tokens = tokenize(_mkt_raw_text(pm))

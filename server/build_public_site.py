@@ -65,6 +65,7 @@ def build_site(out_dir: Path | None = None, refresh: bool = True) -> Path:
     public_data = {
         "fetchedAt": raw_state.get("fetchedAt"),
         "categories": raw_state.get("categories"),
+        "nearCatalysts": raw_state.get("nearCatalysts", []),
         "alerts": raw_state.get("alerts", []),
         "markets": raw_state.get("markets", []),
         "clusters": raw_state.get("clusters", []),

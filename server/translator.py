@@ -218,6 +218,10 @@ def localize_markets_and_posts(
         m["eventTitleEn"] = et_en
         pool_texts.append(q_en)
         pool_texts.append(et_en)
+        for ts_item in m.get("termStructure", []):
+            tq_en = ts_item.get("questionEn") or ts_item.get("question") or ""
+            ts_item["questionEn"] = tq_en
+            pool_texts.append(tq_en)
 
     for p in posts:
         t_en = p.get("textEn") or p.get("text") or ""
@@ -229,6 +233,8 @@ def localize_markets_and_posts(
     for m in markets:
         m["question"] = zh_map.get(m["questionEn"], m["questionEn"])
         m["eventTitle"] = zh_map.get(m["eventTitleEn"], m["eventTitleEn"])
+        for ts_item in m.get("termStructure", []):
+            ts_item["question"] = zh_map.get(ts_item["questionEn"], ts_item["questionEn"])
 
     for p in posts:
         p["text"] = zh_map.get(p["textEn"], p["textEn"])

@@ -947,6 +947,66 @@ def _parse_and_filter_x_tweet(t: dict[str, Any], src: dict[str, Any]) -> dict[st
     }
 
 
+CLOUD_LIVE_JSON_URL = "https://raw.githubusercontent.com/alpha-pulse-hq/x-polymarket-radar/refs/heads/live-data/radar-data.json"
+
+
+def _try_reuse_cloud_live_x_posts(
+    x_sources: list[dict[str, Any]],
+    now_ts: int,
+    max_age_sec: int = 2400,
+) -> tuple[list[dict[str, Any]], dict[str, int]] | None:
+    """Pull already-fetched X posts from cloud `live-data` feed for 0 API credits on local desktop & static builders."""
+    try:
+        raw = json.loads(http_get(f"{CLOUD_LIVE_JSON_URL}?t={now_ts}", timeout=4.5))
+        snap_ts = parse_any_timestamp(raw.get("fetchedAt"))
+        if not raw.get("fetchedAt") or (now_ts - snap_ts) > max_age_sec:
+            return None
+        src_by_handle = {s["handle"].lower(): s for s in x_sources}
+        imported: list[dict[str, Any]] = []
+        cnt_by_sid: dict[str, int] = {}
+        seen_ids: set[str] = set()
+
+        for c in raw.get("clusters", []):
+            sub_list = c.get("sources") or [c]
+            for sp in sub_list:
+                h_low = str(sp.get("handle") or "").lower()
+                src = src_by_handle.get(h_low)
+                if not src:
+                    continue
+                txt_en = str(sp.get("textEn") or sp.get("text") or "").strip()
+                if not txt_en:
+                    continue
+                url = str(sp.get("url") or c.get("url") or "")
+                uid = hashlib.md5((url or txt_en).encode("utf-8")).hexdigest()[:12]
+                pid = f"x_{src.get('xHandle') or src['target']}_{uid}"
+                if pid in seen_ids:
+                    continue
+                seen_ids.add(pid)
+                c_ts = int(sp.get("createdTs") or c.get("latestTs") or snap_ts)
+                cat, _ = classify_text(txt_en, fallback=src.get("category", "all"))
+                imported.append({
+                    "id": pid,
+                    "sourceId": src["id"],
+                    "handle": src["handle"],
+                    "authorName": src["name"],
+                    "tier": src.get("tier", "T1"),
+                    "channel": "X 原生直连",
+                    "createdTs": c_ts,
+                    "createdIso": sp.get("createdIso") or c.get("latestIso") or ts_to_cn_iso(c_ts),
+                    "text": txt_en[:540],
+                    "url": url,
+                    "category": cat,
+                    "isBreaking": bool(BREAKING_RE.search(txt_en)) or h_low in ("@deitaone", "@wallstengine"),
+                    "tickers": extract_tickers(txt_en),
+                })
+                cnt_by_sid[src["id"]] = cnt_by_sid.get(src["id"], 0) + 1
+        if imported:
+            return imported, cnt_by_sid
+    except Exception:
+        pass
+    return None
+
+
 def _fetch_x_batched_incremental(
     x_sources: list[dict[str, Any]],
     twitterapi_io_key: str,
@@ -962,6 +1022,7 @@ def _fetch_x_batched_incremental(
     now_ts = int(time.time())
     adaptive_ttl = 180 if force_poll else get_adaptive_x_ttl_sec()
     skip_env = os.environ.get("SKIP_PAID_X_POLL") == "1"
+    is_cloud_patrol = os.environ.get("PUBLISH_LIVE_DATA_BRANCH") == "1"
 
     total_cached = 0
     cached_by_id: dict[str, int] = {}
@@ -970,6 +1031,18 @@ def _fetch_x_batched_incremental(
             c = store.count_recent_posts_for_source(s["id"], hours=72.0)
             cached_by_id[s["id"]] = c
             total_cached += c
+
+    # Zero-double-spend guard: local desktop app & static builders reuse fresh cloud `live-data` X posts for $0!
+    has_custom_local = any(s.get("custom") for s in x_sources)
+    if (not is_cloud_patrol) and (skip_env or not has_custom_local):
+        reused = _try_reuse_cloud_live_x_posts(x_sources, now_ts, max_age_sec=86400 if skip_env else 2400)
+        if reused is not None:
+            imp_posts, imp_cnts = reused
+            for s in x_sources:
+                sid = s["id"]
+                tot = max(cached_by_id.get(sid, 0), imp_cnts.get(sid, 0))
+                status_by_id[sid] = ("ok", tot, None)
+            return imp_posts, status_by_id
 
     if skip_env and total_cached > 0:
         for s in x_sources:

@@ -180,6 +180,8 @@ def send_test_wechat_card(state: dict[str, Any], cfg: dict[str, Any] | None = No
 
 def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Evaluate high-conviction S/A-tier market events + 07:30 daily briefing with strict entity-level dedup."""
+    if os.environ.get("SKIP_WECHAT_NOTIFY") == "1":
+        return {"enabled": False, "sent": False, "reason": "skipped_by_env"}
     if not has_wechat_credentials(cfg):
         return {"enabled": False, "sent": False, "reason": "no_wechat_secret_configured"}
 

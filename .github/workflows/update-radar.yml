@@ -59,10 +59,6 @@ jobs:
           RADAR_PASSCODE: ${{ vars.RADAR_PASSCODE }}
           TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
-          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
-          PUSHPLUS_TOPIC: ${{ vars.PUSHPLUS_TOPIC }}
-          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
-          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
         run: |
           python server/build_public_site.py
 

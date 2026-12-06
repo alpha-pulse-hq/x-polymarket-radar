@@ -47,7 +47,7 @@ STORE = RadarStore(DATA_DIR)
 LAST_FETCH_TS = 0.0
 
 
-def collect_and_build_state(force_refresh: bool = False, review_hours: float | None = None) -> dict[str, Any]:
+def collect_and_build_state(force_refresh: bool = False, review_hours: float | None = None, run_local_notify: bool = False) -> dict[str, Any]:
     global LAST_FETCH_TS
     with REFRESH_LOCK:
         cfg = STORE.load_config()
@@ -130,10 +130,11 @@ def collect_and_build_state(force_refresh: bool = False, review_hours: float | N
         }
         STORE.save_cache(payload)
         LAST_FETCH_TS = time.time()
-        try:
-            evaluate_and_notify(payload, STORE, cfg=cfg)
-        except Exception:
-            pass
+        if run_local_notify:
+            try:
+                evaluate_and_notify(payload, STORE, cfg=cfg)
+            except Exception:
+                pass
         return payload
 
 

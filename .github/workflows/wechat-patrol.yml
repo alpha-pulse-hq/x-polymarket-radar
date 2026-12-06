@@ -2,19 +2,21 @@ name: WeChat Real-Time Alert Patrol
 
 on:
   schedule:
-    # 4 staggered hourly slots + 55-min continuous 5-min patrol shifts = seamless 24/7 coverage even when GitHub delays cron triggers
-    - cron: '3 * * * *'
-    - cron: '18 * * * *'
-    - cron: '33 * * * *'
-    - cron: '48 * * * *'
+    # 6 staggered slots/hour + 5.5-hour (330-min) continuous patrol shifts = 33 handoff chances per shift, zero dead air even during 5h GitHub cron droughts!
+    - cron: '1 * * * *'
+    - cron: '11 * * * *'
+    - cron: '21 * * * *'
+    - cron: '31 * * * *'
+    - cron: '41 * * * *'
+    - cron: '51 * * * *'
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
       iterations:
-        description: 'Number of 5-minute patrol checks in this shift (12 = 55 min, 1 = quick single check)'
+        description: 'Number of 5-minute patrol checks in this shift (66 = 5.5 hours, 1 = quick single check)'
         required: false
-        default: '12'
+        default: '66'
 
 permissions:
   contents: write
@@ -27,7 +29,7 @@ concurrency:
 jobs:
   patrol:
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 355
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,5 +60,5 @@ jobs:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
           SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
         run: |
-          ITERS="${{ github.event.inputs.iterations || '12' }}"
+          ITERS="${{ github.event.inputs.iterations || '66' }}"
           python server/patrol_daemon.py --iterations "$ITERS" --interval-sec 300

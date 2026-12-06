@@ -26,11 +26,11 @@ HIGH_IMPACT_VIP_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-# Strictly first-hand scoop & primary institutional handles (excluding noisy secondary aggregators from solo triggers)
+# Strictly first-hand scoop, supply-chain & institutional handles
 PRIMARY_SCOOP_HANDLES = {
     "@WSJTech", "@theinformation", "@BBGTech", "@BBGMarkets", "@FTTech", "@NickTimiraos",
     "@berber_jin1", "@markgurman", "@SemiAnalysis_", "@dylan522p", "@jukan05",
-    "@GavinSBaker", "@citrini", "@OpenAI", "@AnthropicAI",
+    "@GavinSBaker", "@citrini", "@OpenAI", "@AnthropicAI", "@DeItaone", "@wallstengine", "@GlobalMktObserv",
 }
 
 DIRECT_VIP_AUTH_HANDLES = {
@@ -228,8 +228,8 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         c1h = float(full_m.get("chg1h") or 0)
         c24 = float(full_m.get("chg24h") or 0)
 
-        # Require live 1-hour repricing >= 4.0% (never fire on stale 24h changes when 1h is flat!)
-        if (vol >= 20000 or liq >= 40000) and abs(c1h) >= 4.0:
+        # Require live 1-hour repricing >= 3.0% (never fire on stale 24h changes when 1h is flat!)
+        if (vol >= 18000 or liq >= 35000) and abs(c1h) >= 3.0:
             fam = full_m.get("topicFamily", full_m["id"])
             dkey = f"MKT_LOCK_{fam}"
             ents = extract_primary_entities(f"{full_m.get('questionEn', '')} {c.get('textEn', '')}")
@@ -260,13 +260,13 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
             })
 
     # ------------------------------------------------------------------
-    # Rule 2: A1-Tier Smart-Money Odds Spike (Liquid market, 1h jump >= 6.5%)
+    # Rule 2: A1-Tier Smart-Money Odds Spike (Liquid market, 1h jump >= 5.5%)
     # ------------------------------------------------------------------
     for m in markets:
         vol = float(m.get("vol24h") or 0)
         liq = float(m.get("liquidity") or 0)
         c1h = float(m.get("chg1h") or 0)
-        if (vol >= 40000 or liq >= 70000) and abs(c1h) >= 6.5:
+        if (vol >= 35000 or liq >= 60000) and abs(c1h) >= 5.5:
             fam = m.get("topicFamily", m["id"])
             dkey = f"MKT_LOCK_{fam}"
             if store.was_recently_notified(dkey, cooldown_sec=6 * 3600, current_prob=m["prob"]):
@@ -287,22 +287,22 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
             })
 
     # ------------------------------------------------------------------
-    # Rule 3A: Direct First-Hand VIP Market-Moving Post (<= 30m, ONLY genuine direct accounts, NO media commentary!)
+    # Rule 3A: Direct First-Hand VIP Market-Moving Post (<= 45m, includes substantive quote-tweets like Elon's Colossus 2!)
     # ------------------------------------------------------------------
     for c in clusters:
-        if not c.get("isBuySide", True) or int(c.get("catalystScore") or 50) < 56:
+        if not c.get("isBuySide", True) or int(c.get("catalystScore") or 50) < 58:
             continue
         age_sec = now_ts - int(c.get("latestTs") or 0)
-        if age_sec > 30 * 60:
+        if age_sec > 45 * 60:
             continue
         handle = c.get("handle", "")
         if handle not in DIRECT_VIP_AUTH_HANDLES:
             continue
         raw_en = c.get("textEn") or c.get("text") or ""
-        if raw_en.lstrip().startswith("RT @") or "（评 @" in (c.get("text") or ""):
+        if raw_en.lstrip().startswith("RT @"):
             continue
         ents = extract_primary_entities(raw_en)
-        if not (HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or (ents and int(c.get("catalystScore") or 0) >= 64)):
+        if not (HIGH_IMPACT_VIP_KEYWORDS.search(raw_en) or (ents and int(c.get("catalystScore") or 0) >= 60)):
             continue
 
         vip_names = [v["name"] for v in (c.get("vips") or [])] or [handle]
@@ -325,13 +325,14 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         })
 
     # ------------------------------------------------------------------
-    # Rule 3B: Primary T0 Exclusive Scoop / >=3-Source Confirmed Flash (<= 30m, locked by Entity for 5h!)
+    # Rule 3B: Buy-Side High-Score Catalyst / Supply-Chain Scoop (<= 45m, score >= 66, locked by Entity for 5h!)
     # ------------------------------------------------------------------
     for c in clusters:
-        if not c.get("isBuySide", True) or int(c.get("catalystScore") or 0) < 62:
+        c_score = int(c.get("catalystScore") or 0)
+        if not c.get("isBuySide", True) or c_score < 64:
             continue
         age_sec = now_ts - int(c.get("latestTs") or 0)
-        if age_sec > 30 * 60:
+        if age_sec > 45 * 60:
             continue
         raw_en = c.get("textEn") or c.get("text") or ""
         handle = c.get("handle", "")
@@ -340,9 +341,10 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         if not ents:
             continue
 
-        is_t0_scoop = handle in PRIMARY_SCOOP_HANDLES and bool(T0_SCOOP_TRIGGER_RE.search(raw_en))
-        is_multi_wire = res_cnt >= 3 and bool(T0_SCOOP_TRIGGER_RE.search(raw_en) or c.get("isBreaking"))
-        if not (is_t0_scoop or is_multi_wire):
+        # Trigger on high-conviction buy-side catalysts (score >= 66 from primary handles, OR T0 scoop keywords, OR >=2-source high-score resonance)
+        is_high_alpha = handle in PRIMARY_SCOOP_HANDLES and (c_score >= 66 or bool(T0_SCOOP_TRIGGER_RE.search(raw_en)))
+        is_multi_wire = res_cnt >= 2 and c_score >= 66
+        if not (is_high_alpha or is_multi_wire):
             continue
 
         ent_locks = [f"ENT_LOCK_{e}" for e in ents[:2]]
@@ -352,7 +354,7 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
 
         lm = c.get("linkedMarket")
         lm_line = f"\n- **关联盘口**：[{lm['question']}]({lm['url']}) 现报 **{lm['prob']}%** (`1h {lm['chg1h']:+.1f}%`)" if lm else ""
-        badge_txt = f"🚨【T0一手独家 · {handle}】" if is_t0_scoop else f"🚨【{res_cnt}源实锤刷屏】"
+        badge_txt = f"🚨【{c.get('catalystTag', '买方催化')} · {handle}】" if is_high_alpha else f"🚨【{res_cnt}源共振催化】"
         add_candidate({
             "key": ent_locks[0],
             "extra_locks": ent_locks[1:],
@@ -426,5 +428,24 @@ def evaluate_and_notify(state: dict[str, Any], store: Any, cfg: dict[str, Any] |
         if chans:
             store.record_notification(brief_key, "BRIEF", f"Morning brief {today_cn}", None)
             sent_types.append("morning_brief")
+
+    # ------------------------------------------------------------------
+    # Rule 5: Daily 20:30 Beijing Time US Pre-Market / Evening Catalyst Digest
+    # ------------------------------------------------------------------
+    eve_key = f"EVENING_BRIEF_{today_cn}"
+    if "20:20" <= now_hm <= "21:30" and not store.was_recently_notified(eve_key, cooldown_sec=20 * 3600):
+        top_bs = [c for c in clusters if c.get("isBuySide")][:5]
+        if top_bs:
+            e_lines = [
+                f"> 🌆 `{today_cn}` 晚间 / 美股盘前核心催化剂速览 ｜ [👉 打开实时雷达完整表盘]({DASHBOARD_URL})",
+                "",
+                "### 🔥 日内买方硬核催化 Top 5",
+            ]
+            for c in top_bs:
+                e_lines.append(f"- **{c.get('catalystTag', '核心')} · {c['handle']}**：{c['text'][:115]} ([原文]({c['url']}))")
+            chans = send_wechat_message(f"🌆 晚间买方核心催化速览 ({today_cn})", "\n".join(e_lines), cfg=cfg)
+            if chans:
+                store.record_notification(eve_key, "BRIEF", f"Evening brief {today_cn}", None)
+                sent_types.append("evening_brief")
 
     return {"enabled": True, "sent": bool(sent_types), "types": sent_types, "throttled": in_global_quiet}

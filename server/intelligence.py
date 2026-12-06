@@ -301,6 +301,7 @@ BUYSIDE_KILL_RE = re.compile(
     r"how .* changed my life|up wing story|sex dolls?|romantic companion|"
     r"school board|noncitizen parents|fort hood|nidal hasan|firing squad|execution stay|"
     r"dmv\s*[\"']?glitch|ballots came from|ballots cast|ethnicity of the victim|charitable gift|"
+    r"fentanyl|dea agent|crossfire hurricane|smart home hell|tried to review apple|"
     r"pollution controls on steel mills|gary, indiana|"
     r"意见\s*\||最佳书籍|性玩偶|浪漫伴侣|播客的这一集中|聆听.*最新|如何改变我的生活|"
     r"跨代投资|迈阿密金融增长|学校董事会|执行死刑|胡德堡|选票来自|评论部分)",

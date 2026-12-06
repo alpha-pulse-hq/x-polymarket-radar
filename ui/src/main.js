@@ -357,8 +357,8 @@ async function refreshRadar(force = true, customHours = null) {
       let base = state.data;
       const tsNow = Date.now();
       const feedUrls = [
+        `https://raw.githubusercontent.com/alpha-pulse-hq/x-polymarket-radar/refs/heads/live-data/radar-data.json?t=${tsNow}`,
         `https://raw.githubusercontent.com/alpha-pulse-hq/x-polymarket-radar/live-data/radar-data.json?t=${tsNow}`,
-        `https://testingcf.jsdelivr.net/gh/alpha-pulse-hq/x-polymarket-radar@live-data/radar-data.json?t=${tsNow}`,
         `./radar-data.json?t=${tsNow}`,
       ];
       const settledFeeds = await Promise.allSettled(

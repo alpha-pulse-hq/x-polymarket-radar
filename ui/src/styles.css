@@ -606,9 +606,22 @@ button, select, input, textarea { font: inherit; color: inherit; }
   flex-direction: column;
   gap: 14px;
 }
+.xp-sep-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.xp-sep-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px 4px;
+}
 .xp-pulse-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 10px;
 }
 .xp-pulse-card {
@@ -619,7 +632,14 @@ button, select, input, textarea { font: inherit; color: inherit; }
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 410px;
+  max-height: 320px;
+}
+.xp-pulse-card-mkt {
+  border-top: 2.5px solid var(--accent);
+}
+.xp-pulse-card-news {
+  border-top: 2.5px solid var(--tech);
+  max-height: 350px;
 }
 .xp-pulse-scroll {
   overflow-y: auto;

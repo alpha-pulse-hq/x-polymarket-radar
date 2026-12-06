@@ -940,14 +940,16 @@ def build_review_digest(
             key=lambda m: (abs(m["chg24h"]) + abs(m["chg1h"]) * 2.2 + m.get("range24h", 0) * 0.3, m["vol24h"]),
             reverse=True,
         )
-        cat_posts = [c for c in recent_clusters if c["category"] == cat_key]
-        # Rank important news: multi-source resonance, T0/breaking, linked market, and recency
+        cat_posts_all = [c for c in recent_clusters if c["category"] == cat_key]
+        cat_posts_bs = [c for c in cat_posts_all if c.get("isBuySide", True)]
+        cat_posts = cat_posts_bs if len(cat_posts_bs) >= 3 else cat_posts_all
+        # Rank important news by buy-side catalyst score, resonance, linked market, and recency
         cat_posts_ranked = sorted(
             cat_posts,
             key=lambda c: (
-                1 if c.get("linkedMarket") else 0,
+                1 if c.get("isBuySide") else 0,
+                int(c.get("catalystScore") or 0),
                 min(c.get("resonanceCount", 1), 4),
-                1 if c.get("tier") == "T0" or c.get("isBreaking") else 0,
                 c.get("latestTs", 0),
             ),
             reverse=True,

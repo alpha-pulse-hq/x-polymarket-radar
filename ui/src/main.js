@@ -905,49 +905,73 @@ function renderReviewHtml() {
         </div>
       </div>
 
-      <!-- Layer 1: 5-Domain Scrollable Digest Cards -->
-      <div class="xp-pulse-grid">
-        ${cards.map(dc => {
-          const badgeCls = dc.pulse === '剧烈博弈' ? 'dn' : (dc.pulse === '异动升温' ? 'warn' : 'neutral');
-          const mList = dc.markets || (dc.topMarket ? [dc.topMarket] : []);
-          const nList = dc.news || [];
-          return `
-            <div class="xp-pulse-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;flex-shrink:0;">
-                <span style="font-weight:800;font-size:13.5px;">${esc(dc.label)}</span>
-                <span class="xp-badge ${badgeCls}">${esc(dc.pulse)}</span>
-              </div>
-              <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;flex-shrink:0;">
-                <span>盘口 ${dc.marketCount} · 快讯簇 ${dc.postCount}</span>
-                <span>↕ 卡片内可滚动</span>
-              </div>
-              <div class="xp-pulse-scroll">
-                <div class="xp-pulse-sec-title"><span>🎯 重点盘口 (${mList.length})</span></div>
-                ${mList.length ? mList.map(m => `
-                  <div class="xp-pulse-mkt">
-                    <div class="xp-inline-link" data-ext-url="${esc(m.url)}" style="font-weight:600;line-height:1.36;">${renderBiText(m.question, m.questionEn)}</div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;">
-                      <span>现报 <b>${m.prob}%</b> <span class="${(m.chg24h || 0) >= 0 ? 'xp-up' : 'xp-dn'}">(24h ${fmtDelta(m.chg24h)})</span></span>
-                      <button class="xp-btn ghost" data-ext-url="${esc(m.url)}">↗ 盘口</button>
-                    </div>
+      <!-- Layer 1A: 5-Domain Key Markets Grid (Separated) -->
+      <section class="xp-sep-section">
+        <div class="xp-sep-header">
+          <span style="font-weight:800;font-size:13.2px;">🎯 五大板块 · 重点盘口速览</span>
+          <span style="font-size:11.5px;color:var(--muted);">各板块独立滚动 · 点击标题或按钮直达 Polymarket 原盘口</span>
+        </div>
+        <div class="xp-pulse-grid">
+          ${cards.map(dc => {
+            const badgeCls = dc.pulse === '剧烈博弈' ? 'dn' : (dc.pulse === '异动升温' ? 'warn' : 'neutral');
+            const mList = dc.markets || (dc.topMarket ? [dc.topMarket] : []);
+            return `
+              <div class="xp-pulse-card xp-pulse-card-mkt">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-shrink:0;">
+                  <span style="font-weight:800;font-size:13.2px;">${esc(dc.label)}</span>
+                  <div style="display:flex;align-items:center;gap:5px;">
+                    <span class="xp-badge neutral">${mList.length} 个盘口</span>
+                    <span class="xp-badge ${badgeCls}">${esc(dc.pulse)}</span>
                   </div>
-                `).join('') : `<div style="font-size:11.5px;color:var(--muted);padding:4px 0;">暂无活跃盘口</div>`}
+                </div>
+                <div class="xp-pulse-scroll">
+                  ${mList.length ? mList.map(m => `
+                    <div class="xp-pulse-mkt">
+                      <div class="xp-inline-link" data-ext-url="${esc(m.url)}" style="font-weight:600;line-height:1.36;">${renderBiText(m.question, m.questionEn)}</div>
+                      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;">
+                        <span>现报 <b>${m.prob}%</b> <span class="${(m.chg24h || 0) >= 0 ? 'xp-up' : 'xp-dn'}">(24h ${fmtDelta(m.chg24h)})</span></span>
+                        <button class="xp-btn ghost" data-ext-url="${esc(m.url)}">↗ 盘口</button>
+                      </div>
+                    </div>
+                  `).join('') : `<div style="font-size:11.5px;color:var(--muted);padding:8px 0;">暂无活跃盘口</div>`}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
 
-                <div class="xp-pulse-sec-title" style="margin-top:4px;"><span>📡 重要新闻与推文 (${nList.length})</span></div>
-                ${nList.length ? nList.map(n => `
-                  <div class="xp-pulse-news">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:10.8px;color:var(--muted);">
-                      <span><b>${esc(n.source)}</b> · ${fmtTime(n.timeIso)}${n.resonanceCount > 1 ? ` · ×${n.resonanceCount}源` : ''}</span>
-                      <button class="xp-btn ghost" data-ext-url="${esc(n.url)}">↗ 原链</button>
+      <!-- Layer 1B: 5-Domain Important News & X Posts Grid (Separated) -->
+      <section class="xp-sep-section">
+        <div class="xp-sep-header">
+          <span style="font-weight:800;font-size:13.2px;">📡 五大板块 · 重要新闻与推文</span>
+          <span style="font-size:11.5px;color:var(--muted);">与上方五大板块一一对应独立展示 · 点击直达推文或报道原链</span>
+        </div>
+        <div class="xp-pulse-grid">
+          ${cards.map(dc => {
+            const nList = dc.news || [];
+            return `
+              <div class="xp-pulse-card xp-pulse-card-news">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-shrink:0;">
+                  <span style="font-weight:800;font-size:13.2px;">${esc(dc.label)}</span>
+                  <span class="xp-badge tech">${nList.length} 条精选快讯</span>
+                </div>
+                <div class="xp-pulse-scroll">
+                  ${nList.length ? nList.map(n => `
+                    <div class="xp-pulse-news">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:10.8px;color:var(--muted);">
+                        <span><b>${esc(n.source)}</b> · ${fmtTime(n.timeIso)}${n.resonanceCount > 1 ? ` · ×${n.resonanceCount}源` : ''}</span>
+                        <button class="xp-btn ghost" data-ext-url="${esc(n.url)}">↗ 原链</button>
+                      </div>
+                      <div class="xp-inline-link" data-ext-url="${esc(n.url)}">${renderBiText(n.text, n.textEn)}</div>
                     </div>
-                    <div class="xp-inline-link" data-ext-url="${esc(n.url)}">${renderBiText(n.text, n.textEn)}</div>
-                  </div>
-                `).join('') : `<div style="font-size:11.5px;color:var(--muted);padding:4px 0;">${esc(dc.topHeadline || '暂无快讯')}</div>`}
+                  `).join('') : `<div style="font-size:11.5px;color:var(--muted);padding:8px 0;">${esc(dc.topHeadline || '暂无快讯')}</div>`}
+                </div>
               </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
 
       <!-- Layer 2: Overnight Repricing Leaderboard -->
       <div class="xp-movers-grid">

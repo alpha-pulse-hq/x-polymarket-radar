@@ -1,0 +1,97 @@
+{
+  "A_VIP_rss_wire_fj_3a974bb712c270": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796449019
+  },
+  "A_VIP_rss_scoop_ft_tech_032552dfcffa5c": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796449019
+  },
+  "A_VIP_vip_vip_musk_tech_99c505ee701ccf": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796461015
+  },
+  "A_VIP_bsky_x_wsj_3n3vjbpigax2y": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796463115
+  },
+  "A_SPIKE_gpu_rental_curve": {
+    "level": "A",
+    "prob": 16.5,
+    "ts": 1796487376
+  },
+  "A_SCOOP_rss_scoop_bloomberg_tech_eb58788d3f21fb": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796487376
+  },
+  "S_RES_nvidia_governance": {
+    "level": "S",
+    "prob": 32.0,
+    "ts": 1796490673
+  },
+  "VIP_LOCK_黄仁勋": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796495704
+  },
+  "VIP_LOCK_马斯克": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796495704
+  },
+  "MORNING_BRIEF_2026-12-06": {
+    "level": "BRIEF",
+    "prob": null,
+    "ts": 1796514957
+  },
+  "ENT_LOCK_nvidia": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796565683
+  },
+  "VIP_LOCK_特朗普": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796570273
+  },
+  "ENT_LOCK_fed": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796570273
+  },
+  "VIP_LOCK_Gavin Baker(买方)": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796570273
+  },
+  "ENT_LOCK_tariff_trade": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796570273
+  },
+  "ENT_LOCK_openai": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796572972
+  },
+  "ENT_LOCK_anthropic": {
+    "level": "A",
+    "prob": null,
+    "ts": 1796572972
+  },
+  "MKT_LOCK_us_israel_iran": {
+    "level": "A",
+    "prob": 78.0,
+    "ts": 1796577173
+  },
+  "WELCOME_BIND_OK_V1": {
+    "level": "WELCOME",
+    "prob": null,
+    "ts": 1796577173
+  }
+}

@@ -75,6 +75,7 @@ const AUTHOR_ZH_MAP = {
   '@wallstengine': '华尔街引擎快讯',
   '@GlobalMktObserv': '全球市场观察',
   '@biancoresearch': 'Jim Bianco(固收宏观)',
+  '@capn_pirate': '杰克船长宏观策略',
   '@elerianm': '埃里安(宏观经济)',
   '@jasonfurman': 'Jason Furman(哈佛经济)',
   '@charliebilello': 'Bilello跨资产数据',

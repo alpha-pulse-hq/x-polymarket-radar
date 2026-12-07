@@ -66,6 +66,7 @@ HANDLE_ZH = {
     "@wallstengine": "华尔街引擎",
     "@GlobalMktObserv": "全球市场观察",
     "@biancoresearch": "Jim Bianco",
+    "@capn_pirate": "杰克船长宏观策略",
     "@elerianm": "埃里安",
     "@jasonfurman": "Jason Furman",
     "@charliebilello": "Bilello策略",
@@ -288,7 +289,7 @@ AGGREGATOR_HANDLES = {
 
 ALPHA_BUYSIDE_HANDLES = {
     "@SemiAnalysis_", "@dylan522p", "@jukan05", "@GavinSBaker", "@citrini",
-    "@MapleLeafCap", "@QihongF44102", "@NickTimiraos", "@berber_jin1", "@markgurman",
+    "@MapleLeafCap", "@QihongF44102", "@capn_pirate", "@NickTimiraos", "@berber_jin1", "@markgurman",
     "@WSJTech", "@theinformation", "@DarioAmodei", "@sama", "@OpenAI", "@AnthropicAI",
     "@satyanadella", "@sundarpichai", "@realDonaldTrump", "@FederalReserve", "@DeItaone",
 }

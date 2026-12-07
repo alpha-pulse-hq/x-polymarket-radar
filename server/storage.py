@@ -492,6 +492,18 @@ DEFAULT_SOURCES = [
         "enabled": True,
     },
     {
+        "id": "x_capn_pirate",
+        "handle": "@capn_pirate",
+        "name": "杰克船长宏观策略 · 全球宏观与跨资产策略",
+        "tier": "T0",
+        "kind": "x_direct",
+        "target": "capn_pirate",
+        "xHandle": "capn_pirate",
+        "category": "fed_macro",
+        "specialist": True,
+        "enabled": True,
+    },
+    {
         "id": "x_elerianm",
         "handle": "@elerianm",
         "name": "Mohamed El-Erian · 安联首席经济顾问",

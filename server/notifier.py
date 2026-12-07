@@ -30,7 +30,8 @@ HIGH_IMPACT_VIP_KEYWORDS = re.compile(
 PRIMARY_SCOOP_HANDLES = {
     "@WSJTech", "@theinformation", "@BBGTech", "@BBGMarkets", "@FTTech", "@NickTimiraos",
     "@berber_jin1", "@markgurman", "@SemiAnalysis_", "@dylan522p", "@jukan05",
-    "@GavinSBaker", "@citrini", "@OpenAI", "@AnthropicAI", "@DeItaone", "@wallstengine", "@GlobalMktObserv",
+    "@GavinSBaker", "@citrini", "@QihongF44102", "@capn_pirate",
+    "@OpenAI", "@AnthropicAI", "@DeItaone", "@wallstengine", "@GlobalMktObserv",
 }
 
 DIRECT_VIP_AUTH_HANDLES = {
@@ -56,11 +57,12 @@ ENTITY_CANON_LIST: list[tuple[str, re.Pattern[str]]] = [
     ("google", re.compile(r"\b(google|googl|alphabet|gemini|tpu|pichai)\b", re.I)),
     ("amzn", re.compile(r"\b(amazon|amzn|aws|trainium)\b", re.I)),
     ("meta", re.compile(r"\b(meta|zuckerberg)\b", re.I)),
-    ("fed", re.compile(r"\b(fed|fomc|powell|waller|rate cut|rate hike|nonfarm|payrolls|cpi|pce)\b", re.I)),
-    ("tariff_trade", re.compile(r"\b(tariff|tariffs|trade war|export control|entity list|bessent|lutnick)\b", re.I)),
-    ("iran_hormuz", re.compile(r"\b(iran|tehran|hormuz|israel|netanyahu)\b", re.I)),
-    ("ru_ua", re.compile(r"\b(russia|ukraine|kremlin|putin|zelensky|zelenskyy)\b", re.I)),
-    ("bitcoin", re.compile(r"\b(bitcoin|btc|crypto)\b", re.I)),
+    ("fed", re.compile(r"\b(fed|fomc|powell|waller|rate cut|rate hike|nonfarm|payrolls|cpi|pce)\b|(美联储|鲍威尔|降息|加息|非农|通胀|美债)", re.I)),
+    ("tariff_trade", re.compile(r"\b(tariff|tariffs|trade war|export control|entity list|bessent|lutnick)\b|(关税|出口管制|贸易战|贝森特)", re.I)),
+    ("iran_hormuz", re.compile(r"\b(iran|tehran|hormuz|israel|netanyahu)\b|(伊朗|霍尔木兹|以色列)", re.I)),
+    ("ru_ua", re.compile(r"\b(russia|ukraine|kremlin|putin|zelensky|zelenskyy)\b|(俄乌|俄罗斯|乌克兰)", re.I)),
+    ("bitcoin", re.compile(r"\b(bitcoin|btc|crypto)\b|(比特币|加密货币)", re.I)),
+    ("us_equities_macro", re.compile(r"\b(s&p 500|nasdaq|treasury|yields|dxy|yen|boj)\b|(标普|纳指|美股|日元|日本央行|流动性)", re.I)),
 ]
 
 

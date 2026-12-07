@@ -156,7 +156,8 @@ CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"chip|semiconductor|gpu|tpu|compute|datacenter|data center|agi|llm|frontier model|rsa-2048|"
             r"encryption|quantum|robotics|humanoid|optimus|fsd|robotaxi|neuralink|blindsight|spacex|starship|"
             r"starlink|apple intelligence|vision pro|ar glasses|cyberattack|cloudflare|cloud|saas|baseten|"
-            r"jensen huang|sam altman|elon musk|zuckerberg|satya nadella|sundar pichai)\b",
+            r"jensen huang|sam altman|elon musk|zuckerberg|satya nadella|sundar pichai)\b|"
+            r"(算力|芯片|半导体|光刻|晶圆|存储|大模型|推理|英伟达|台积电|苹果|微软|谷歌|字节)",
             re.IGNORECASE,
         ),
     ),
@@ -165,7 +166,8 @@ CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"\b(iran|israel|gaza|hezbollah|lebanon|syria|yemen|houthi|red sea|hormuz|ukraine|russia|putin|"
             r"zelensky|nato|taiwan|south china sea|beijing|pla|north korea|pyongyang|ceasefire|strike|missile|"
-            r"nuclear|regime|invasion|military|troops|sanctions|war|pentagon|kremlin|idf|irgc|venezuela)\b",
+            r"nuclear|regime|invasion|military|troops|sanctions|war|pentagon|kremlin|idf|irgc|venezuela)\b|"
+            r"(伊朗|以色列|俄乌|俄罗斯|乌克兰|霍尔木兹|红海|台海|停火|导弹|空袭|制裁)",
             re.IGNORECASE,
         ),
     ),
@@ -175,7 +177,8 @@ CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"\b(fed|fomc|powell|miran|waller|goolsbee|bostic|barkin|ecb|boj|pboc|boe|rate cut|rate hike|"
             r"interest rate|bps|basis points|cpi|pce|ppi|inflation|nonfarm|payroll|unemployment|jobless|gdp|"
             r"recession|treasury|yield|auction|10-year|2-year|bond|dxy|dollar|fx|yen|yuan|gold|oil|wti|brent|"
-            r"opec|tariff|trade war|customs|debt|deficit|imf|world bank|qe|qt|liquidity)\b",
+            r"opec|tariff|trade war|customs|debt|deficit|imf|world bank|qe|qt|liquidity)\b|"
+            r"(美联储|鲍威尔|降息|加息|通胀|非农|失业率|美债|收益率|流动性|缩表|日元|日本央行|汇率|美元|黄金|原油|衰退|宏观|关税)",
             re.IGNORECASE,
         ),
     ),
@@ -186,7 +189,8 @@ CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"buyback|ipo|m&a|merger|acquisition|valuation|market cap|largest company|bull|bear|rally|selloff|"
             r"crash|correction|hedge fund|short|burry|buffett|berkshire|citi|goldman|jpmorgan|morgan stanley|"
             r"bank of america|blackrock|tesla|tsla|apple|aapl|microsoft|msft|amazon|amzn|alphabet|googl|meta|"
-            r"bitcoin|btc|ethereum|eth|crypto|microstrategy|mstr|saylor|coinbase)\b",
+            r"bitcoin|btc|ethereum|eth|crypto|microstrategy|mstr|saylor|coinbase)\b|"
+            r"(美股|标普|纳指|纳斯达克|道指|财报|估值|回购|做空|对冲基金|特斯拉|比特币)",
             re.IGNORECASE,
         ),
     ),

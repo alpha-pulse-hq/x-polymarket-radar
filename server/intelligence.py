@@ -295,7 +295,7 @@ ALPHA_BUYSIDE_HANDLES = {
 }
 
 BUYSIDE_KILL_RE = re.compile(
-    r"(^\s*RT\s*@|\bopinion\s*\||\bopinion:|op-ed|book review|best books|on books|"
+    r"(^\s*RT\s*@|\bDonald Trump:\s*RT\s*@\s*(?!realDonaldTrump\b)\w+|\bopinion\s*\||\bopinion:|op-ed|book review|best books|on books|"
     r"\bpodcast\b|on this episode|in this episode|listen to |tune in |unusual bets|"
     r"hands-on with|product\s*\(red\)|for generations, not quarters|fills new towers|"
     r"new voices|this weekend to explain|side note:\s*our account|comment section|"

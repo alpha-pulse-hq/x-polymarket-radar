@@ -89,19 +89,35 @@ def postprocess_zh(text: str) -> str:
 
 
 def _translate_single_gtx(text: str) -> str:
-    for attempt in range(2):
-        try:
-            q = urllib.parse.quote(text)
-            url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q={q}"
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=8.5) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            segs = data[0] if isinstance(data, list) and data else []
-            out = "".join(seg[0] for seg in segs if isinstance(seg, list) and seg and seg[0])
-            if out:
-                return postprocess_zh(out)
-        except Exception:
-            time.sleep(0.35 * (attempt + 1))
+    q = urllib.parse.quote(re.sub(r"[\r\n]+", " ", text).strip())
+    if not q:
+        return ""
+    # Primary fast single-string endpoint (works reliably across both cloud & restricted domestic networks)
+    try:
+        url_c5 = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&q={q}"
+        req_c5 = urllib.request.Request(url_c5, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req_c5, timeout=4.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(data, list) and data:
+            elem = data[0]
+            raw_zh = elem[0] if isinstance(elem, list) and elem else (elem if isinstance(elem, str) else "")
+            if raw_zh and has_chinese(str(raw_zh)):
+                return postprocess_zh(str(raw_zh))
+    except Exception:
+        pass
+
+    # Secondary fallback via translate.googleapis.com
+    try:
+        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q={q}"
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        segs = data[0] if isinstance(data, list) and data else []
+        out = "".join(seg[0] for seg in segs if isinstance(seg, list) and seg and seg[0])
+        if out:
+            return postprocess_zh(out)
+    except Exception:
+        pass
     return ""
 
 
@@ -209,22 +225,24 @@ def localize_markets_and_posts(
     posts: list[dict[str, Any]],
     store: Any,
 ) -> None:
-    """In-place attach Chinese primary fields while preserving *En original fields."""
+    """In-place attach Chinese primary fields while preserving *En original fields (strictly .strip()-normalized so trailing spaces never miss zh_map)."""
     pool_texts: list[str] = []
     for m in markets:
-        q_en = m.get("questionEn") or m.get("question") or ""
-        et_en = m.get("eventTitleEn") or m.get("eventTitle") or ""
+        q_en = (m.get("questionEn") or m.get("question") or "").strip()
+        et_en = (m.get("eventTitleEn") or m.get("eventTitle") or "").strip()
         m["questionEn"] = q_en
         m["eventTitleEn"] = et_en
         pool_texts.append(q_en)
         pool_texts.append(et_en)
         for ts_item in m.get("termStructure", []):
-            tq_en = ts_item.get("questionEn") or ts_item.get("question") or ""
+            tq_en = (ts_item.get("questionEn") or ts_item.get("question") or "").strip()
             ts_item["questionEn"] = tq_en
             pool_texts.append(tq_en)
 
     for p in posts:
-        t_en = p.get("textEn") or p.get("text") or ""
+        t_en = (p.get("textEn") or p.get("text") or "").strip()
+        # Clean ugly self-RT prefix if already stored in DB
+        t_en = re.sub(r"^(Donald Trump:\s*)RT\s*@\s*realDonaldTrump\b\s*:?\s*", r"\1", t_en, flags=re.I).strip()
         p["textEn"] = t_en
         pool_texts.append(t_en)
 

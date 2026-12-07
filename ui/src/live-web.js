@@ -250,7 +250,10 @@ export async function enrichWithBrowserLive(baseData) {
     }
   }
 
-  let mergedClusters = baseData.clusters || [];
+  let mergedClusters = (baseData.clusters || []).map(c => ({ ...c }));
+  let nextTop2h = baseData.top2hCatalysts
+    ? { ...baseData.top2hCatalysts, items: (baseData.top2hCatalysts.items || []).map(it => ({ ...it })) }
+    : baseData.top2hCatalysts;
   let translatedFreshCount = 0;
   if (freshPosts.length > 0) {
     freshPosts.sort((a, b) => b.latestTs - a.latestTs);
@@ -268,6 +271,34 @@ export async function enrichWithBrowserLive(baseData) {
     }
     translatedFreshCount = validZhPosts.length;
     mergedClusters = [...validZhPosts, ...mergedClusters];
+  }
+
+  // Self-heal any rare untranslated English stragglers in top2hCatalysts or visible clusters
+  const stragglerTexts = [];
+  for (const it of (nextTop2h?.items || [])) {
+    if (it && !hasChinese(it.text) && (it.textEn || it.text)) {
+      stragglerTexts.push(String(it.textEn || it.text).trim());
+    }
+  }
+  for (const c of mergedClusters.slice(0, 45)) {
+    if (c && !hasChinese(c.text) && (c.textEn || c.text)) {
+      stragglerTexts.push(String(c.textEn || c.text).trim());
+    }
+  }
+  if (stragglerTexts.length > 0) {
+    const healMap = await translateBatchBrowser([...new Set(stragglerTexts)].slice(0, 12));
+    for (const it of (nextTop2h?.items || [])) {
+      const key = String(it?.textEn || it?.text || '').trim();
+      if (it && !hasChinese(it.text) && healMap[key] && hasChinese(healMap[key])) {
+        it.text = healMap[key];
+      }
+    }
+    for (const c of mergedClusters) {
+      const key = String(c?.textEn || c?.text || '').trim();
+      if (c && !hasChinese(c.text) && healMap[key] && hasChinese(healMap[key])) {
+        c.text = healMap[key];
+      }
+    }
   }
 
   // Sync primaryMarket prob inside review storylines, domainCards, and movers
@@ -297,6 +328,7 @@ export async function enrichWithBrowserLive(baseData) {
     data: {
       ...baseData,
       fetchedAt: anyLiveHit ? nowShanghaiIso() : baseData.fetchedAt,
+      top2hCatalysts: nextTop2h,
       markets: mkts,
       clusters: mergedClusters,
       review: nextReview,

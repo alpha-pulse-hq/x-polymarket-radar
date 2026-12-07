@@ -344,6 +344,32 @@ def clean_html_text(raw: str) -> str:
     return t
 
 
+def smart_clip(raw: str, max_len: int = 780) -> str:
+    """Clip long posts cleanly on sentence or word boundaries (never leaving trailing spaces or half-words)."""
+    s = re.sub(r"\s+", " ", (raw or "")).strip()
+    # Repair legacy 538-540 char mid-sentence slices that lacked terminal punctuation
+    if 534 <= len(s) <= 541 and s[-1] not in ".!?。！？…）)\"'":
+        pos = max(s.rfind(". "), s.rfind("。"), s.rfind("! "), s.rfind("? "))
+        if pos >= 260:
+            return s[: pos + 1].strip()
+    if len(s) <= max_len:
+        return s
+    window = s[:max_len]
+    min_sent_pos = int(max_len * 0.62)
+    best_end = -1
+    for sep in (". ", "。", "! ", "? ", "！", "？", "；", "; "):
+        pos = window.rfind(sep)
+        if pos >= min_sent_pos:
+            cand_end = pos + (1 if sep in (". ", "! ", "? ", "; ") else len(sep))
+            if cand_end > best_end:
+                best_end = cand_end
+    if best_end >= min_sent_pos:
+        return window[:best_end].strip()
+    if " " in window[int(max_len * 0.75):]:
+        return window.rsplit(" ", 1)[0].rstrip(" ,;:-—") + "…"
+    return window.strip() + "…"
+
+
 # ---------------------------------------------------------------------------
 # 1. Polymarket Collector (Gamma Events + CLOB 15m Price History)
 # ---------------------------------------------------------------------------
@@ -663,6 +689,10 @@ def _fetch_trump_truth_rss(src: dict[str, Any]) -> list[dict[str, Any]]:
         desc = clean_html_text(item.findtext("description") or "")
         txt = desc if len(desc) >= len(title) else title
         txt = re.sub(r"^RT:\s*https?://\S+\s*", "", txt).strip()
+        # Skip third-party Truth Social retweets; strip self-RT prefix
+        if re.match(r"^RT\s*@\s*(?!realDonaldTrump\b)\w+", txt, re.I):
+            continue
+        txt = re.sub(r"^RT\s*@\s*realDonaldTrump\b\s*:?\s*", "", txt, flags=re.I).strip()
         if not txt or len(txt) < 18 or txt.lower() in ("view video", "view image"):
             continue
         link = (item.findtext("link") or src["target"]).strip()
@@ -679,7 +709,7 @@ def _fetch_trump_truth_rss(src: dict[str, Any]) -> list[dict[str, Any]]:
             "channel": "Truth Social",
             "createdTs": ts,
             "createdIso": ts_to_cn_iso(ts),
-            "text": f"Donald Trump: {txt[:490]}",
+            "text": smart_clip(f"Donald Trump: {txt}", 640),
             "url": link,
             "category": cat,
             "isBreaking": True,
@@ -943,7 +973,7 @@ def _parse_and_filter_x_tweet(t: dict[str, Any], src: dict[str, Any]) -> dict[st
         "channel": "X 原生直连",
         "createdTs": ts,
         "createdIso": ts_to_cn_iso(ts),
-        "text": txt[:540],
+        "text": smart_clip(txt, 780),
         "url": t.get("url") or f"https://x.com/{username}/status/{tid}",
         "category": cat,
         "isBreaking": bool(BREAKING_RE.search(txt)) or username in ("DeItaone", "wallstengine") or "scoop" in txt.lower(),
@@ -958,6 +988,7 @@ def _try_reuse_cloud_live_x_posts(
     x_sources: list[dict[str, Any]],
     now_ts: int,
     max_age_sec: int = 2400,
+    store: Any = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]] | None:
     """Pull already-fetched X posts from cloud `live-data` feed for 0 API credits on local desktop & static builders."""
     try:
@@ -969,6 +1000,7 @@ def _try_reuse_cloud_live_x_posts(
         imported: list[dict[str, Any]] = []
         cnt_by_sid: dict[str, int] = {}
         seen_ids: set[str] = set()
+        zh_seed_rows: list[tuple[str, str, str]] = []
 
         for c in raw.get("clusters", []):
             sub_list = c.get("sources") or [c]
@@ -977,9 +1009,12 @@ def _try_reuse_cloud_live_x_posts(
                 src = src_by_handle.get(h_low)
                 if not src:
                     continue
-                txt_en = str(sp.get("textEn") or sp.get("text") or "").strip()
+                txt_en = smart_clip(str(sp.get("textEn") or sp.get("text") or ""), 780)
                 if not txt_en:
                     continue
+                txt_zh = str(sp.get("text") or "").strip()
+                if store is not None and txt_zh and _count_cjk(txt_zh) >= 2 and txt_zh != txt_en:
+                    zh_seed_rows.append((hashlib.sha1(txt_en.encode("utf-8")).hexdigest(), txt_en, txt_zh))
                 url = str(sp.get("url") or c.get("url") or "")
                 uid = hashlib.md5((url or txt_en).encode("utf-8")).hexdigest()[:12]
                 pid = f"x_{src.get('xHandle') or src['target']}_{uid}"
@@ -997,13 +1032,18 @@ def _try_reuse_cloud_live_x_posts(
                     "channel": "X 原生直连",
                     "createdTs": c_ts,
                     "createdIso": sp.get("createdIso") or c.get("latestIso") or ts_to_cn_iso(c_ts),
-                    "text": txt_en[:540],
+                    "text": txt_en,
                     "url": url,
                     "category": cat,
                     "isBreaking": bool(BREAKING_RE.search(txt_en)) or h_low in ("@deitaone", "@wallstengine"),
                     "tickers": extract_tickers(txt_en),
                 })
                 cnt_by_sid[src["id"]] = cnt_by_sid.get(src["id"], 0) + 1
+        if store is not None and zh_seed_rows:
+            try:
+                store.save_translations(zh_seed_rows)
+            except Exception:
+                pass
         if imported:
             return imported, cnt_by_sid
     except Exception:
@@ -1039,7 +1079,7 @@ def _fetch_x_batched_incremental(
     # Zero-double-spend guard: local desktop app & static builders reuse fresh cloud `live-data` X posts for $0!
     has_custom_local = any(s.get("custom") for s in x_sources)
     if (not is_cloud_patrol) and (skip_env or not has_custom_local):
-        reused = _try_reuse_cloud_live_x_posts(x_sources, now_ts, max_age_sec=86400 if skip_env else 2400)
+        reused = _try_reuse_cloud_live_x_posts(x_sources, now_ts, max_age_sec=86400 if skip_env else 2400, store=store)
         if reused is not None:
             imp_posts, imp_cnts = reused
             for s in x_sources:

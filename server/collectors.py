@@ -157,7 +157,7 @@ CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"encryption|quantum|robotics|humanoid|optimus|fsd|robotaxi|neuralink|blindsight|spacex|starship|"
             r"starlink|apple intelligence|vision pro|ar glasses|cyberattack|cloudflare|cloud|saas|baseten|"
             r"jensen huang|sam altman|elon musk|zuckerberg|satya nadella|sundar pichai)\b|"
-            r"(算力|芯片|半导体|光刻|晶圆|存储|大模型|推理|英伟达|台积电|苹果|微软|谷歌|字节)",
+            r"(算力|芯片|半导体|光刻|晶圆|存储|大模型|推理|英伟达|台积电|苹果|微软|谷歌|字节|光模块|铜连接|连接器|昇腾|液冷|交换机)",
             re.IGNORECASE,
         ),
     ),

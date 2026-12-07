@@ -317,7 +317,7 @@ CATALYST_RULES: list[tuple[str, int, re.Pattern[str]]] = [
             r"\b(cowos|hbm|hbm3e|hbm4|dram|nand|wafer|tsmc|asml|b200|b300|gb200|gb300|h100|h200|blackwell|rubin|"
             r"trainium|tpu|gpu|gpus|datacenter|data center|compute|rack|yield|inference|pretraining|post-training|"
             r"token|gpt|o3|o4|claude|anthropic|openai|gemini|deepseek|grok|xai)\b|"
-            r"(算力|芯片|半导体|存储|晶圆|光刻|大模型|推理|预训练|服务器|台积电|英伟达)",
+            r"(算力|芯片|半导体|存储|晶圆|光刻|大模型|推理|预训练|服务器|台积电|英伟达|光模块|铜连接|连接器|昇腾|液冷|交换机)",
             re.I,
         ),
     ),
@@ -328,7 +328,7 @@ CATALYST_RULES: list[tuple[str, int, re.Pattern[str]]] = [
             r"\b(revenue|arr|guidance|outlook|earnings|eps|gross margin|capex|backlog|bookings|orders|"
             r"valuation|ipo|merger|acquisition|buyback|stake|funding|raises|falls short|falling behind|misses|beats|"
             r"subpoena|probe|investigat|antitrust|sec filing)\b|"
-            r"(营收|业绩|指引|财报|毛利|资本开支|订单|估值|并购|回购|融资|反垄断|调查)",
+            r"(营收|业绩|指引|财报|毛利|净利率|毛利率|产能|出货量|回本|资本开支|订单|估值|并购|收购|回购|融资|反垄断|调查|涨价|提价)",
             re.I,
         ),
     ),

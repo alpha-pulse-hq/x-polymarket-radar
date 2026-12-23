@@ -73,6 +73,7 @@ HANDLE_ZH = {
     "@markgurman": "Gurman(彭博)",
     "@TrumpDailyPosts": "特朗普动态速递",
     "@WhiteHouse": "美国白宫",
+    "@politico": "Politico白宫国会专线",
 }
 
 VIP_RULES: list[tuple[str, str, re.Pattern[str]]] = [

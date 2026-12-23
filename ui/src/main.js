@@ -82,6 +82,7 @@ const AUTHOR_ZH_MAP = {
   '@markgurman': 'Gurman(彭博硬件内幕)',
   '@TrumpDailyPosts': '特朗普动态速递',
   '@WhiteHouse': '美国白宫',
+  '@politico': 'Politico白宫国会专线',
 };
 
 function fmtAuthor(handle, fallbackName = '') {

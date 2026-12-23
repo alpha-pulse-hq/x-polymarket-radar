@@ -773,7 +773,7 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
             link = (item.findtext("link") or "").strip()
             pub = item.findtext("pubDate") or item.findtext("{http://purl.org/dc/elements/1.1/}date") or ""
             creators = [clean_html_text(c.text or "") for c in item.findall(dc_creator_tag) if c.text and len(c.text.strip()) < 45]
-            byline = f" (记者: {', '.join(creators[:2])})" if creators and src["id"].startswith("scoop_") else ""
+            byline = f" (By: {', '.join(creators[:2])})" if creators and src["id"].startswith("scoop_") else ""
             full_txt = title
             if desc and len(title) < 110 and src["id"] not in ("wire_techmeme", "wire_fj", "wire_zerohedge"):
                 snippet = desc[:200].rsplit(" ", 1)[0]
@@ -826,7 +826,7 @@ def _fetch_rss_source(src: dict[str, Any]) -> list[dict[str, Any]]:
             snippet = raw_sum[:190].rsplit(" ", 1)[0]
             full_txt = f"{title} — {snippet}"
         if is_scoop and author_name:
-            full_txt = f"{full_txt} (记者: {author_name})"
+            full_txt = f"{full_txt} (By: {author_name})"
         if not title or not is_market_relevant(full_txt, specialist=bool(src.get("specialist"))):
             continue
         ts = parse_any_timestamp(pub)
@@ -1013,7 +1013,10 @@ def _try_reuse_cloud_live_x_posts(
                 if not txt_en:
                     continue
                 txt_zh = str(sp.get("text") or "").strip()
-                if store is not None and txt_zh and _count_cjk(txt_zh) >= 2 and txt_zh != txt_en:
+                core_zh = re.sub(r"(\(\s*(?:记者|By)\s*[:：][^)]*\)|（\s*(?:记者|By)\s*[:：][^）]*）|【[^】]+】|https?://\S+)", " ", txt_zh)
+                cjk_cnt = _count_cjk(core_zh)
+                lat_cnt = len(re.findall(r"[A-Za-z]", core_zh))
+                if store is not None and txt_zh and txt_zh != txt_en and cjk_cnt >= 4 and cjk_cnt >= lat_cnt * 0.15:
                     zh_seed_rows.append((hashlib.sha1(txt_en.encode("utf-8")).hexdigest(), txt_en, txt_zh))
                 url = str(sp.get("url") or c.get("url") or "")
                 uid = hashlib.md5((url or txt_en).encode("utf-8")).hexdigest()[:12]
@@ -1088,9 +1091,50 @@ def _fetch_x_batched_incremental(
                 status_by_id[sid] = ("ok", tot, None)
             return imp_posts, status_by_id
 
-    if skip_env and total_cached > 0:
+    def _inject_free_failovers() -> None:
+        failover_specs: list[tuple[str, str, str, str, str, str]] = [
+            ("x_unusual_whales", "@unusual_whales", "Unusual Whales · 期权异动与突发流", "T1", "bsky", "unusualwhales.bsky.social"),
+            ("x_nicktimiraos", "@NickTimiraos", "Nick Timiraos · 华尔街日报「新美联储通讯社」", "T0", "bsky", "nicktimiraos.bsky.social"),
+            ("x_wsjtech", "@WSJTech", "华尔街日报科技首发 (WSJ Tech)", "T0", "rss", "https://feeds.content.dowjones.io/public/rss/RSSWSJD"),
+            ("x_citrini", "@citrini", "Citrini Research · 全球主题与AI宏观多空", "T0", "rss", "https://www.citriniresearch.com/feed"),
+            ("wire_reuters_live", "@Reuters", "路透社全球财经与地缘专线 (Reuters)", "T0", "bsky", "reuters.com"),
+            ("wire_politico_live", "@politico", "Politico · 白宫国会与关税监管专线", "T1", "bsky", "politico.com"),
+            ("wire_cnbc_live", "@CNBC", "CNBC · 美股盘中与华尔街快讯", "T1", "bsky", "cnbc.com"),
+        ]
+        def _run_failover(spec: tuple[str, str, str, str, str, str]) -> tuple[str, str, str, str, list[dict[str, Any]]]:
+            sid, handle, name, tier, fkind, target = spec
+            existing = next((x for x in x_sources if x["id"] == sid or x["handle"].lower() == handle.lower()), None)
+            cat_fb = existing.get("category", "all") if existing else ("geopolitics" if "reuters" in sid else ("us_policy" if "politico" in sid else "us_stocks"))
+            syn_src = {
+                "id": existing["id"] if existing else sid,
+                "handle": existing["handle"] if existing else handle,
+                "name": existing["name"] if existing else name,
+                "tier": existing.get("tier", tier) if existing else tier,
+                "kind": fkind,
+                "target": target,
+                "category": cat_fb,
+                "specialist": True,
+            }
+            try:
+                res = _fetch_bsky_source(syn_src) if fkind == "bsky" else _fetch_rss_source(syn_src)
+                return syn_src["id"], syn_src["handle"], syn_src["name"], syn_src["tier"], res
+            except Exception:
+                return syn_src["id"], syn_src["handle"], syn_src["name"], syn_src["tier"], []
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as fpool:
+            for f_sid, f_handle, f_name, f_tier, f_items in fpool.map(_run_failover, failover_specs):
+                if f_items:
+                    out_posts.extend(f_items)
+                    status_by_id[f_sid] = ("ok", len(f_items), None)
+                    if not any(s["id"] == f_sid for s in x_sources):
+                        x_sources.append({"id": f_sid, "handle": f_handle, "name": f_name, "tier": f_tier, "kind": "x_direct"})
+
+    if skip_env or not twitterapi_io_key:
         for s in x_sources:
-            status_by_id[s["id"]] = ("ok", cached_by_id.get(s["id"], 0), None)
+            c_cnt = cached_by_id.get(s["id"], 0)
+            if c_cnt > 0:
+                status_by_id[s["id"]] = ("ok", c_cnt, None)
+        _inject_free_failovers()
         return out_posts, status_by_id
 
     src_by_low: dict[str, dict[str, Any]] = {
@@ -1128,9 +1172,12 @@ def _fetch_x_batched_incremental(
         except Exception as exc:
             return chunk, [], str(exc)[:80], False
 
+    any_410_discontinued = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         for chunk, items, err, from_cache in pool.map(poll_chunk, enumerate(chunks)):
             out_posts.extend(items)
+            if err and ("410" in err or "discontinued" in err.lower()):
+                any_410_discontinued = True
             new_cnt_by_sid: dict[str, int] = {}
             for it in items:
                 new_cnt_by_sid[it["sourceId"]] = new_cnt_by_sid.get(it["sourceId"], 0) + 1
@@ -1141,6 +1188,9 @@ def _fetch_x_batched_incremental(
                     status_by_id[sid] = ("ok" if tot > 0 else "error", tot, None if tot > 0 else err)
                 else:
                     status_by_id[sid] = ("ok", tot, None)
+
+    if any_410_discontinued:
+        _inject_free_failovers()
 
     return out_posts, status_by_id
 

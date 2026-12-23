@@ -1,9 +1,9 @@
 /**
- * Browser-direct real-time overlay for Public Web Mode (CORS-enabled: Polymarket Gamma + Bluesky X Mirrors + GTranslate).
- * Gracefully degrades to cloud radar-data.json if any upstream is unreachable on restricted mobile networks.
+ * Browser-direct real-time overlay & zero-leak Chinese self-healing engine for Public Web Mode
+ * (CORS-enabled: Polymarket Gamma + chunked Google clients5 + independent MyMemory non-Google fallback).
  */
 
-const LIVE_ACTORS = []; // X mirrors retired in favor of 100% native X direct streams in cloud & local backend
+const LIVE_ACTORS = [];
 
 const CAT_SHORT = {
   us_stocks: '美股',
@@ -13,23 +13,33 @@ const CAT_SHORT = {
   us_policy: '政局/政策',
 };
 
-const TRANS_CACHE_KEY = 'xp_web_zh_cache_v1';
+const TRANS_CACHE_KEY = 'xp_web_zh_cache_v2';
+const BOILERPLATE_STRIP_RE = /(\(\s*(?:记者|By)\s*[:：][^)]*\)|（\s*(?:记者|By)\s*[:：][^）]*）|【(?:突发|最新|快讯|独家|深度长文)】|https?:\/\/\S+|\$[A-Z]{2,6}\b|@[A-Za-z0-9_]+)/gi;
 
 function loadZhCache() {
-  try { return JSON.parse(localStorage.getItem(TRANS_CACHE_KEY) || '{}'); } catch { return {}; }
+  try {
+    const raw = JSON.parse(localStorage.getItem(TRANS_CACHE_KEY) || '{}');
+    const clean = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (isTranslatedZh(v)) clean[k] = v;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
 }
 
 function saveZhCache(obj) {
   try {
-    const entries = Object.entries(obj).slice(-300);
+    const entries = Object.entries(obj).filter(([, v]) => isTranslatedZh(v)).slice(-320);
     localStorage.setItem(TRANS_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch {}
 }
 
-function fetchTimeout(url, ms = 5500) {
+function fetchTimeout(url, ms = 5500, init = {}) {
   const ctrl = new AbortController();
   const id = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { signal: ctrl.signal, cache: 'no-store' }).finally(() => clearTimeout(id));
+  return fetch(url, { ...init, signal: ctrl.signal, cache: 'no-store' }).finally(() => clearTimeout(id));
 }
 
 function classifyClientText(txt, fallback = 'us_stocks') {
@@ -42,8 +52,100 @@ function classifyClientText(txt, fallback = 'us_stocks') {
   return fallback === 'all' ? '' : fallback;
 }
 
-function hasChinese(s) {
-  return ((s || '').match(/[\u4e00-\u9fff]/g) || []).length >= 2;
+/**
+ * Strict genuine-Chinese validator: strips '(记者: ...)', '(By: ...)', '【突发】', URLs & cashtags first
+ * so mixed English + '(记者: Muyao Shen)' NEVER fools the browser into skipping translation!
+ */
+export function isTranslatedZh(s) {
+  if (!s || typeof s !== 'string') return false;
+  const core = s.replace(BOILERPLATE_STRIP_RE, ' ');
+  const cjk = (core.match(/[\u4e00-\u9fff]/g) || []).length;
+  const latin = (core.match(/[A-Za-z]/g) || []).length;
+  if (latin === 0) return true;
+  if (latin <= 6) return cjk >= 2;
+  return cjk >= 4 && cjk >= latin * 0.15;
+}
+
+function cleanPreEn(t) {
+  return String(t || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/^\s*JUST IN\s*[:：]?\s*/i, '【最新】')
+    .replace(/^\s*BREAKING\s*[:：]?\s*/i, '【突发】')
+    .replace(/\(\s*By:\s*([^)]+)\)/gi, '（记者：$1）')
+    .trim();
+}
+
+function cleanPostZh(t) {
+  return String(t || '')
+    .replace(/^上一篇\s*[:：]\s*/, '【最新】')
+    .replace(/\(\s*(?:记者|By)\s*[:：]\s*([^)]+)\)/gi, '（记者：$1）')
+    .trim();
+}
+
+async function translateSingleMyMemory(text) {
+  const s = cleanPreEn(text).slice(0, 440);
+  if (!s) return '';
+  try {
+    const res = await fetchTimeout(`https://api.mymemory.translated.net/get?langpair=en|zh-CN&q=${encodeURIComponent(s)}`, 5500);
+    if (!res.ok) return '';
+    const data = await res.json();
+    const out = cleanPostZh(data?.responseData?.translatedText || '');
+    if (out && !out.toUpperCase().includes('MYMEMORY WARNING') && isTranslatedZh(out)) return out;
+  } catch {}
+  return '';
+}
+
+async function translateBatchBrowser(texts) {
+  const cache = loadZhCache();
+  const uniqueMissing = [...new Set(texts.map(t => String(t || '').trim()).filter(t => t && !isTranslatedZh(t) && !isTranslatedZh(cache[t])))];
+  if (uniqueMissing.length === 0) return cache;
+
+  // Split into safe chunks <= 1500 URL-encoded bytes (typically 3-4 items) so GET URLs NEVER hit 413/400!
+  const chunks = [];
+  let curChunk = [];
+  let curBytes = 0;
+  for (const item of uniqueMissing) {
+    const encLen = encodeURIComponent(cleanPreEn(item)).length + 4;
+    if (curChunk.length > 0 && (curBytes + encLen > 1500 || curChunk.length >= 4)) {
+      chunks.push(curChunk);
+      curChunk = [];
+      curBytes = 0;
+    }
+    curChunk.push(item);
+    curBytes += encLen;
+  }
+  if (curChunk.length > 0) chunks.push(curChunk);
+
+  await Promise.allSettled(
+    chunks.map(async chunk => {
+      try {
+        const cleaned = chunk.map(cleanPreEn);
+        const qs = cleaned.map(c => `q=${encodeURIComponent(c)}`).join('&');
+        const res = await fetchTimeout(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&${qs}`, 5500);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data) && data.length === chunk.length) {
+            chunk.forEach((orig, idx) => {
+              const rawZh = Array.isArray(data[idx]) ? data[idx][0] : data[idx];
+              const cleanZh = cleanPostZh(rawZh);
+              if (isTranslatedZh(cleanZh)) cache[orig] = cleanZh;
+            });
+          }
+        }
+      } catch {}
+
+      // Per-item fallback via independent non-Google MyMemory API if Google was blocked/429'd
+      for (const orig of chunk) {
+        if (!isTranslatedZh(cache[orig])) {
+          const mm = await translateSingleMyMemory(orig);
+          if (isTranslatedZh(mm)) cache[orig] = mm;
+        }
+      }
+    }),
+  );
+
+  saveZhCache(cache);
+  return cache;
 }
 
 function detectClientVips(txt) {
@@ -71,30 +173,6 @@ function detectClientVips(txt) {
     if (out.length >= 3) break;
   }
   return out;
-}
-
-async function translateBatchBrowser(texts) {
-  const cache = loadZhCache();
-  const missing = texts.filter(t => t && !hasChinese(cache[t]));
-  if (missing.length > 0) {
-    try {
-      const cleaned = missing.map(t => t.replace(/[\r\n]+/g, ' ').replace(/^\s*JUST IN\s*[:：]?\s*/i, '【最新】').replace(/^\s*BREAKING\s*[:：]?\s*/i, '【突发】'));
-      const qs = cleaned.map(c => `q=${encodeURIComponent(c)}`).join('&');
-      const res = await fetchTimeout(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&${qs}`, 5000);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length === missing.length) {
-          missing.forEach((orig, idx) => {
-            const rawZh = Array.isArray(data[idx]) ? data[idx][0] : data[idx];
-            const cleanZh = String(rawZh || '').replace(/^上一篇\s*[:：]\s*/, '【最新】').trim();
-            if (hasChinese(cleanZh)) cache[orig] = cleanZh;
-          });
-          saveZhCache(cache);
-        }
-      }
-    } catch {}
-  }
-  return cache;
 }
 
 function nowShanghaiIso() {
@@ -125,7 +203,6 @@ export async function enrichWithBrowserLive(baseData) {
     return resp.json();
   });
 
-  // 2. Live X-Mirror / Breaking Wire Refresh for posts newer than cloud snapshot
   const existingUrls = new Set();
   for (const c of (baseData.clusters || [])) {
     if (c.url) existingUrls.add(c.url);
@@ -154,10 +231,8 @@ export async function enrichWithBrowserLive(baseData) {
       if (!txt || txt.length < 14) continue;
       const ts = Math.floor(new Date(rec.createdAt || Date.now()).getTime() / 1000);
       if (ts <= cloudLatestTs - 60 || nowSec - ts > 12 * 3600) continue;
-
       const cat = classifyClientText(txt, src.cat);
       if (!cat) continue;
-
       const rkey = String(post.uri || '').split('/').pop() || String(ts);
       const url = (ext?.uri && !ext.uri.includes('bsky.app')) ? ext.uri : `https://bsky.app/profile/${src.actor}/post/${rkey}`;
       if (existingUrls.has(url)) continue;
@@ -190,7 +265,6 @@ export async function enrichWithBrowserLive(baseData) {
     Promise.allSettled(actorPromises),
   ]);
 
-  // Apply live Polymarket prices
   const liveById = new Map();
   for (const r of pmSettled) {
     if (r.status === 'fulfilled' && Array.isArray(r.value)) {
@@ -235,7 +309,6 @@ export async function enrichWithBrowserLive(baseData) {
     }
   }
 
-  // Apply live new X posts + translate to Chinese
   const freshPosts = [];
   const seenNewUrls = new Set();
   for (const r of xSettled) {
@@ -254,7 +327,9 @@ export async function enrichWithBrowserLive(baseData) {
   let nextTop2h = baseData.top2hCatalysts
     ? { ...baseData.top2hCatalysts, items: (baseData.top2hCatalysts.items || []).map(it => ({ ...it })) }
     : baseData.top2hCatalysts;
+  let nextAlerts = (baseData.alerts || []).map(a => ({ ...a }));
   let translatedFreshCount = 0;
+
   if (freshPosts.length > 0) {
     freshPosts.sort((a, b) => b.latestTs - a.latestTs);
     const topFresh = freshPosts.slice(0, 12);
@@ -262,8 +337,7 @@ export async function enrichWithBrowserLive(baseData) {
     const validZhPosts = [];
     for (const p of topFresh) {
       const zh = zhMap[p.textEn];
-      // Strictly never inject untranslated English posts into the Chinese stream!
-      if (zh && hasChinese(zh)) {
+      if (zh && isTranslatedZh(zh)) {
         p.text = zh;
         p.vips = detectClientVips(p.textEn);
         validZhPosts.push(p);
@@ -273,35 +347,24 @@ export async function enrichWithBrowserLive(baseData) {
     mergedClusters = [...validZhPosts, ...mergedClusters];
   }
 
-  // Self-heal any rare untranslated English stragglers in top2hCatalysts or visible clusters
+  // Self-heal ANY untranslated or '(记者: ...)'-poisoned English items across top2h, alerts, clusters & review!
   const stragglerTexts = [];
   for (const it of (nextTop2h?.items || [])) {
-    if (it && !hasChinese(it.text) && (it.textEn || it.text)) {
+    if (it && !isTranslatedZh(it.text) && (it.textEn || it.text)) {
       stragglerTexts.push(String(it.textEn || it.text).trim());
     }
   }
-  for (const c of mergedClusters.slice(0, 45)) {
-    if (c && !hasChinese(c.text) && (c.textEn || c.text)) {
+  for (const a of nextAlerts) {
+    if (a && a.detail && !isTranslatedZh(a.detail)) {
+      stragglerTexts.push(String(a.detail).trim());
+    }
+  }
+  for (const c of mergedClusters.slice(0, 60)) {
+    if (c && !isTranslatedZh(c.text) && (c.textEn || c.text)) {
       stragglerTexts.push(String(c.textEn || c.text).trim());
     }
   }
-  if (stragglerTexts.length > 0) {
-    const healMap = await translateBatchBrowser([...new Set(stragglerTexts)].slice(0, 12));
-    for (const it of (nextTop2h?.items || [])) {
-      const key = String(it?.textEn || it?.text || '').trim();
-      if (it && !hasChinese(it.text) && healMap[key] && hasChinese(healMap[key])) {
-        it.text = healMap[key];
-      }
-    }
-    for (const c of mergedClusters) {
-      const key = String(c?.textEn || c?.text || '').trim();
-      if (c && !hasChinese(c.text) && healMap[key] && hasChinese(healMap[key])) {
-        c.text = healMap[key];
-      }
-    }
-  }
 
-  // Sync primaryMarket prob inside review storylines, domainCards, and movers
   const mktMap = new Map(mkts.map(m => [String(m.id), m]));
   const nextReview = baseData.review ? { ...baseData.review } : null;
   if (nextReview) {
@@ -318,7 +381,45 @@ export async function enrichWithBrowserLive(baseData) {
           const u = mktMap.get(String(dm.id));
           return u ? { ...dm, prob: u.prob, chg1h: u.chg1h, chg24h: u.chg24h } : dm;
         }),
+        posts: (dc.posts || []).map(dp => {
+          if (dp && !isTranslatedZh(dp.text) && (dp.textEn || dp.text)) {
+            stragglerTexts.push(String(dp.textEn || dp.text).trim());
+          }
+          return { ...dp };
+        }),
       }));
+    }
+  }
+
+  if (stragglerTexts.length > 0) {
+    const healMap = await translateBatchBrowser([...new Set(stragglerTexts)].slice(0, 28));
+    for (const it of (nextTop2h?.items || [])) {
+      const key = String(it?.textEn || it?.text || '').trim();
+      if (it && !isTranslatedZh(it.text) && isTranslatedZh(healMap[key])) {
+        it.text = healMap[key];
+      }
+    }
+    for (const a of nextAlerts) {
+      const key = String(a?.detail || '').trim();
+      if (a && !isTranslatedZh(a.detail) && isTranslatedZh(healMap[key])) {
+        a.detail = healMap[key];
+      }
+    }
+    for (const c of mergedClusters) {
+      const key = String(c?.textEn || c?.text || '').trim();
+      if (c && !isTranslatedZh(c.text) && isTranslatedZh(healMap[key])) {
+        c.text = healMap[key];
+      }
+    }
+    if (nextReview?.domainCards) {
+      for (const dc of nextReview.domainCards) {
+        for (const dp of (dc.posts || [])) {
+          const key = String(dp?.textEn || dp?.text || '').trim();
+          if (dp && !isTranslatedZh(dp.text) && isTranslatedZh(healMap[key])) {
+            dp.text = healMap[key];
+          }
+        }
+      }
     }
   }
 
@@ -329,6 +430,7 @@ export async function enrichWithBrowserLive(baseData) {
       ...baseData,
       fetchedAt: anyLiveHit ? nowShanghaiIso() : baseData.fetchedAt,
       top2hCatalysts: nextTop2h,
+      alerts: nextAlerts,
       markets: mkts,
       clusters: mergedClusters,
       review: nextReview,
